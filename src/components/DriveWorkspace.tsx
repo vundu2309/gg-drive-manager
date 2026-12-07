@@ -1,0 +1,1539 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  ArrowDownUp,
+  ChevronRight,
+  Download,
+  EyeOff,
+  FolderInput,
+  FolderOpen,
+  LayoutGrid,
+  List,
+  Menu,
+  MoreHorizontal,
+  Pencil,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Star,
+  Trash2,
+  UploadCloud,
+  X,
+} from "lucide-react";
+import { Sidebar } from "@/components/Sidebar";
+import { FileIcon } from "@/components/FileIcon";
+import { FilePreviewDrawer } from "@/components/FilePreviewDrawer";
+import {
+  AiAssistantPanel,
+  type AiChatTurn,
+} from "@/components/AiAssistantPanel";
+import { AiSettingsModal } from "@/components/AiSettingsModal";
+import { PhotosPickerView } from "@/components/PhotosPickerView";
+import {
+  MoveModal,
+  NewFolderModal,
+  OAuthSetupModal,
+  RenameModal,
+} from "@/components/ActionModals";
+import { formatBytes, formatRelativeDate, getFileKindLabel } from "@/lib/format";
+import type {
+  AiSearchMatch,
+  BreadcrumbItem,
+  DriveItem,
+  DriveSessionInfo,
+  DriveView,
+  SortDirection,
+  SortField,
+  StorageQuota,
+} from "@/types/drive";
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  tone?: "default" | "error";
+}
+
+type TypeFilter = "all" | "folder" | "image" | "doc" | "video" | "archive";
+type RightPaneMode = "none" | "ai" | "preview";
+
+const VIEW_TITLES: Record<DriveView, string> = {
+  "my-drive": "Drive của tôi",
+  recent: "Tệp gần đây",
+  starred: "Có gắn sao",
+  photos: "Google Photos",
+  trash: "Thùng rác",
+};
+
+const TYPE_FILTERS: Array<{
+  id: TypeFilter;
+  label: string;
+  match: (item: DriveItem) => boolean;
+}> = [
+  { id: "all", label: "Tất cả", match: () => true },
+  { id: "folder", label: "Thư mục", match: (i) => i.isFolder },
+  {
+    id: "image",
+    label: "Hình ảnh",
+    match: (i) => !i.isFolder && i.mimeType.startsWith("image/"),
+  },
+  {
+    id: "doc",
+    label: "Tài liệu & PDF",
+    match: (i) =>
+      !i.isFolder &&
+      (i.mimeType === "application/pdf" ||
+        i.mimeType.startsWith("text/") ||
+        i.mimeType.includes("document") ||
+        i.mimeType.includes("spreadsheet") ||
+        i.mimeType.includes("presentation") ||
+        /\.(pdf|docx?|xlsx?|pptx?|md|txt)$/i.test(i.name)),
+  },
+  {
+    id: "video",
+    label: "Video",
+    match: (i) => !i.isFolder && i.mimeType.startsWith("video/"),
+  },
+  {
+    id: "archive",
+    label: "Nén & Mã nguồn",
+    match: (i) =>
+      !i.isFolder &&
+      (/\.(zip|rar|7z|tar|gz|json|ts|tsx|js|py|html|css)$/i.test(i.name) ||
+        i.mimeType.includes("zip") ||
+        i.mimeType.includes("rar") ||
+        i.mimeType.includes("json")),
+  },
+];
+
+const SAFE_MODE_EVENT = "driveflow-safe-mode-change";
+
+function subscribeSafeMode(callback: () => void) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(SAFE_MODE_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(SAFE_MODE_EVENT, callback);
+  };
+}
+
+function getSafeModeSnapshot(): boolean {
+  try {
+    return window.localStorage.getItem("driveflow_safe_mode") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function DriveWorkspace() {
+  const [session, setSession] = useState<DriveSessionInfo | null>(null);
+  const [activeView, setActiveView] = useState<DriveView>("my-drive");
+  const [folderId, setFolderId] = useState<string>("root");
+  const [items, setItems] = useState<DriveItem[]>([]);
+  const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([
+    { id: "root", name: "Drive của tôi" },
+  ]);
+  const [quota, setQuota] = useState<StorageQuota | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [uploading, setUploading] = useState<boolean>(false);
+
+  const [layoutMode, setLayoutMode] = useState<"grid" | "list">("grid");
+  const safeMode = useSyncExternalStore(
+    subscribeSafeMode,
+    getSafeModeSnapshot,
+    () => false
+  );
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [sortBy, setSortBy] = useState<SortField>("modifiedTime");
+  const [sortDir, setSortDir] = useState<SortDirection>("desc");
+
+  // Unified Right Dock Panel: either closed, AI Assistant chat, or File Preview
+  const [rightPane, setRightPane] = useState<RightPaneMode>("none");
+  const [selectedItem, setSelectedItem] = useState<DriveItem | null>(null);
+  const [openedFromAi, setOpenedFromAi] = useState<boolean>(false);
+  const [aiTurns, setAiTurns] = useState<AiChatTurn[]>([]);
+  const [aiExternalQuery, setAiExternalQuery] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
+
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+
+  // Modals (only for true interruptions: forms & settings)
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<DriveItem | null>(null);
+  const [moveTarget, setMoveTarget] = useState<DriveItem | null>(null);
+  const [allFolders, setAllFolders] = useState<DriveItem[]>([]);
+  const [oauthSetupOpen, setOauthSetupOpen] = useState(false);
+
+  // Drag & drop upload
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const dragDepthRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Toasts
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const pushToast = useCallback(
+    (text: string, tone: "default" | "error" = "default") => {
+      const id = Date.now() + Math.random();
+      setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 3200);
+    },
+    []
+  );
+
+  const fetchSession = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/session");
+      if (res.ok) {
+        const data = (await res.json()) as DriveSessionInfo;
+        setSession(data);
+      }
+    } catch {
+      // Ignore transient network hiccup
+    }
+  }, []);
+
+  const fetchFiles = useCallback(async () => {
+    if (activeView === "photos") return;
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({
+        view: activeView,
+        folderId,
+        sortBy,
+        sortDir,
+      });
+      if (searchQuery.trim()) {
+        params.set("q", searchQuery.trim());
+      }
+      const res = await fetch(`/api/drive/files?${params.toString()}`);
+      if (!res.ok) throw new Error("fetch_failed");
+      const data = await res.json();
+      setItems(data.items || []);
+      setBreadcrumbs(data.breadcrumbs || [{ id: "root", name: "Drive của tôi" }]);
+      setQuota(data.quota || null);
+      setSelectedItem((prev) => {
+        if (!prev) return null;
+        return (data.items || []).find((i: DriveItem) => i.id === prev.id) || prev;
+      });
+    } catch {
+      pushToast("Không thể tải danh sách tệp.", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [activeView, folderId, sortBy, sortDir, searchQuery, pushToast]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/session")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setSession(data as DriveSessionInfo);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function handleToggleSafeMode() {
+    const next = !safeMode;
+    try {
+      window.localStorage.setItem("driveflow_safe_mode", next ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+    window.dispatchEvent(new Event(SAFE_MODE_EVENT));
+    pushToast(
+      next
+        ? "Đã bật Safe Mode — ẩn toàn bộ ảnh thu nhỏ và xem trước"
+        : "Đã tắt Safe Mode — hiện lại bản xem trước"
+    );
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(
+      () => {
+        fetchFiles();
+      },
+      searchQuery ? 200 : 0
+    );
+    return () => clearTimeout(timer);
+  }, [fetchFiles, searchQuery]);
+
+  // Global keyboard shortcut: Cmd/Ctrl + K focuses unified search bar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Close item dropdown on outside click
+  useEffect(() => {
+    if (!openMenuId) return;
+    const close = () => setOpenMenuId(null);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [openMenuId]);
+
+  const filteredItems = useMemo(() => {
+    const def = TYPE_FILTERS.find((f) => f.id === typeFilter);
+    if (!def || typeFilter === "all") return items;
+    return items.filter(def.match);
+  }, [items, typeFilter]);
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<TypeFilter, number> = {
+      all: items.length,
+      folder: 0,
+      image: 0,
+      doc: 0,
+      video: 0,
+      archive: 0,
+    };
+    for (const item of items) {
+      for (const f of TYPE_FILTERS) {
+        if (f.id !== "all" && f.match(item)) counts[f.id]++;
+      }
+    }
+    return counts;
+  }, [items]);
+
+  function handleSelectView(view: DriveView) {
+    setActiveView(view);
+    setFolderId("root");
+    setSearchQuery("");
+    setTypeFilter("all");
+    if (rightPane === "preview") {
+      setRightPane("none");
+      setSelectedItem(null);
+    }
+    setMobileSidebarOpen(false);
+  }
+
+  function handleOpenFolder(id: string) {
+    setActiveView("my-drive");
+    setFolderId(id);
+    setSearchQuery("");
+    setTypeFilter("all");
+    if (rightPane === "preview") {
+      setRightPane("none");
+      setSelectedItem(null);
+    }
+  }
+
+  function handleSelectFile(item: DriveItem, fromAi = false) {
+    if (item.isFolder) {
+      handleOpenFolder(item.id);
+      return;
+    }
+    setSelectedItem(item);
+    setOpenedFromAi(fromAi);
+    setRightPane("preview");
+  }
+
+  function handleAskAiFromTopBar(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    const q = searchQuery.trim();
+    setRightPane("ai");
+    if (q) {
+      setAiExternalQuery({ id: Date.now(), text: q });
+    }
+  }
+
+  async function handleUploadFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append("parentId", activeView === "my-drive" ? folderId : "root");
+      files.forEach((f) => formData.append("files", f));
+
+      const res = await fetch("/api/drive/files", {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) throw new Error("upload_failed");
+
+      pushToast(
+        files.length === 1
+          ? `Đã tải lên "${files[0].name}"`
+          : `Đã tải lên ${files.length} tệp`
+      );
+      await fetchFiles();
+    } catch {
+      pushToast("Lỗi khi tải tệp lên.", "error");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleCreateFolder(name: string) {
+    const res = await fetch("/api/drive/files", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        parentId: activeView === "my-drive" ? folderId : "root",
+      }),
+    });
+    if (!res.ok) {
+      pushToast("Không thể tạo thư mục.", "error");
+      return;
+    }
+    pushToast(`Đã tạo thư mục "${name}"`);
+    await fetchFiles();
+  }
+
+  async function handleRename(id: string, newName: string) {
+    const res = await fetch(`/api/drive/files/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: newName }),
+    });
+    if (!res.ok) {
+      pushToast("Không thể đổi tên mục này.", "error");
+      return;
+    }
+    pushToast(`Đã đổi tên thành "${newName}"`);
+    await fetchFiles();
+  }
+
+  async function openMoveModal(item: DriveItem) {
+    setMoveTarget(item);
+    try {
+      const res = await fetch("/api/drive/folders");
+      if (res.ok) {
+        const data = await res.json();
+        setAllFolders(data.folders || []);
+      }
+    } catch {
+      setAllFolders([]);
+    }
+  }
+
+  async function handleMove(id: string, targetFolderId: string) {
+    const res = await fetch(`/api/drive/files/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetFolderId }),
+    });
+    if (!res.ok) {
+      pushToast("Không thể di chuyển mục này.", "error");
+      return;
+    }
+    pushToast("Đã di chuyển mục thành công");
+    await fetchFiles();
+  }
+
+  async function handleToggleStar(item: DriveItem) {
+    const res = await fetch(`/api/drive/files/${item.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ starred: !item.starred }),
+    });
+    if (!res.ok) {
+      pushToast("Không thể cập nhật trạng thái sao.", "error");
+      return;
+    }
+    pushToast(item.starred ? "Đã bỏ gắn sao" : "Đã thêm vào Có gắn sao");
+    await fetchFiles();
+  }
+
+  async function handleTrash(item: DriveItem) {
+    const res = await fetch(`/api/drive/files/${item.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: true }),
+    });
+    if (!res.ok) {
+      pushToast("Không thể chuyển vào thùng rác.", "error");
+      return;
+    }
+    if (selectedItem?.id === item.id) {
+      setSelectedItem(null);
+      setRightPane(openedFromAi ? "ai" : "none");
+    }
+    pushToast(`Đã chuyển "${item.name}" vào thùng rác`);
+    await fetchFiles();
+  }
+
+  async function handleRestore(item: DriveItem) {
+    const res = await fetch(`/api/drive/files/${item.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ trashed: false }),
+    });
+    if (!res.ok) {
+      pushToast("Không thể khôi phục tệp.", "error");
+      return;
+    }
+    pushToast(`Đã khôi phục "${item.name}"`);
+    await fetchFiles();
+  }
+
+  async function handleDeletePermanent(item: DriveItem) {
+    const res = await fetch(`/api/drive/files/${item.id}`, {
+      method: "DELETE",
+    });
+    if (!res.ok) {
+      pushToast("Không thể xóa vĩnh viễn tệp.", "error");
+      return;
+    }
+    if (selectedItem?.id === item.id) {
+      setSelectedItem(null);
+      setRightPane("none");
+    }
+    pushToast(`Đã xóa vĩnh viễn "${item.name}"`);
+    await fetchFiles();
+  }
+
+  function handleDownload(item: DriveItem) {
+    if (item.isFolder) return;
+    window.location.href = `/api/drive/files/${item.id}/download`;
+    pushToast(`Đang tải xuống "${item.name}"`);
+  }
+
+  function handleConnectGoogle() {
+    if (session?.oauthConfigured) {
+      window.location.href = "/api/auth/google";
+    } else {
+      setOauthSetupOpen(true);
+    }
+  }
+
+  async function handleDisconnectGoogle() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    await fetchSession();
+    setFolderId("root");
+    setActiveView("my-drive");
+    setAiTurns([]);
+    pushToast("Đã chuyển về Demo Mode");
+    await fetchFiles();
+  }
+
+  function handleAiSelectMatch(match: AiSearchMatch) {
+    handleSelectFile(match, true);
+  }
+
+  function toggleSort(field: SortField) {
+    if (sortBy === field) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(field);
+      setSortDir(field === "name" ? "asc" : "desc");
+    }
+  }
+
+  // Drag & Drop handlers
+  function onDragEnter(e: React.DragEvent) {
+    e.preventDefault();
+    dragDepthRef.current++;
+    if (e.dataTransfer.types.includes("Files")) {
+      setIsDraggingOver(true);
+    }
+  }
+
+  function onDragLeave(e: React.DragEvent) {
+    e.preventDefault();
+    dragDepthRef.current--;
+    if (dragDepthRef.current <= 0) {
+      dragDepthRef.current = 0;
+      setIsDraggingOver(false);
+    }
+  }
+
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+    if (e.dataTransfer.files?.length) {
+      handleUploadFiles(e.dataTransfer.files);
+    }
+  }
+
+  const folders = filteredItems.filter((i) => i.isFolder);
+  const files = filteredItems.filter((i) => !i.isFolder);
+  const hasRightPane = rightPane !== "none";
+  const driveMode = session?.mode || "demo";
+
+  return (
+    <div
+      className="relative flex h-screen w-full overflow-hidden bg-[#F7F7F5]"
+      onDragEnter={onDragEnter}
+      onDragOver={(e) => e.preventDefault()}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {/* Hidden File Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) {
+            handleUploadFiles(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
+
+      {/* Desktop Sidebar */}
+      <div className="hidden h-full md:block">
+        <Sidebar
+          activeView={activeView}
+          onSelectView={handleSelectView}
+          onTriggerUpload={() => fileInputRef.current?.click()}
+          onOpenNewFolder={() => setNewFolderOpen(true)}
+          onOpenAiSettings={() => setAiSettingsOpen(true)}
+          onConnectGoogle={handleConnectGoogle}
+          onDisconnectGoogle={handleDisconnectGoogle}
+          quota={quota}
+          session={session}
+          uploading={uploading}
+        />
+      </div>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 flex bg-black/35 md:hidden"
+          onMouseDown={(e) =>
+            e.target === e.currentTarget && setMobileSidebarOpen(false)
+          }
+        >
+          <div className="h-full">
+            <Sidebar
+              activeView={activeView}
+              onSelectView={handleSelectView}
+              onTriggerUpload={() => {
+                setMobileSidebarOpen(false);
+                fileInputRef.current?.click();
+              }}
+              onOpenNewFolder={() => {
+                setMobileSidebarOpen(false);
+                setNewFolderOpen(true);
+              }}
+              onOpenAiSettings={() => {
+                setMobileSidebarOpen(false);
+                setAiSettingsOpen(true);
+              }}
+              onConnectGoogle={() => {
+                setMobileSidebarOpen(false);
+                handleConnectGoogle();
+              }}
+              onDisconnectGoogle={handleDisconnectGoogle}
+              quota={quota}
+              session={session}
+              uploading={uploading}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Main Workspace Surface */}
+      <main className="flex min-w-0 flex-1 flex-col bg-white md:my-2 md:mr-2 md:rounded-2xl md:border md:border-[#E7E6E2]">
+        {/* Unified Top Header */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7E6E2] px-4 py-3 sm:px-6">
+          {/* Left: Mobile menu + SINGLE Unified Smart Search Bar */}
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              aria-label="Mở menu"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#E7E6E2] text-[#52525B] hover:bg-zinc-50 md:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+
+            <form
+              onSubmit={handleAskAiFromTopBar}
+              className="relative flex w-full max-w-xl items-center rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] pl-3 pr-1.5 transition-[border-color,background-color] duration-150 focus-within:border-[#2563EB] focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15"
+            >
+              <Search className="h-4 w-4 shrink-0 text-[#A1A1AA]" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Tìm theo tên hoặc nhấn Enter để hỏi Trợ lý AI..."
+                className="w-full bg-transparent px-2.5 py-2 text-[13.5px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none"
+              />
+              {searchQuery ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Xóa từ khóa"
+                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#71717A] hover:bg-zinc-200/70 hover:text-[#18181B]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[12px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.97]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Hỏi AI
+                  </button>
+                </div>
+              ) : (
+                <kbd className="hidden shrink-0 rounded-md border border-[#E7E6E2] bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-[#71717A] sm:inline-block">
+                  ⌘K
+                </kbd>
+              )}
+            </form>
+          </div>
+
+          {/* Right: Safe Mode + AI Panel Toggle + Sort + View + Refresh */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleToggleSafeMode}
+              title="Safe Mode: Ẩn toàn bộ thumbnail và bản xem trước tệp"
+              className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12.5px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
+                safeMode
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  : "border-[#E7E6E2] bg-white text-[#52525B] hover:bg-zinc-50 hover:text-[#18181B]"
+              }`}
+            >
+              {safeMode ? (
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Shield className="h-3.5 w-3.5 text-[#71717A]" />
+              )}
+              <span className="hidden sm:inline">Safe Mode</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setRightPane((prev) => (prev === "ai" ? "none" : "ai"))
+              }
+              className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
+                rightPane === "ai"
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-[#E7E6E2] bg-white text-[#18181B] hover:bg-zinc-50"
+              }`}
+            >
+              <Sparkles
+                className={`h-3.5 w-3.5 ${
+                  rightPane === "ai" ? "text-indigo-600" : "text-indigo-500"
+                }`}
+              />
+              <span>Trợ lý AI</span>
+              {aiTurns.length > 0 && (
+                <span className="rounded-full bg-indigo-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white">
+                  {aiTurns.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                toggleSort(
+                  sortBy === "modifiedTime"
+                    ? "name"
+                    : sortBy === "name"
+                      ? "size"
+                      : "modifiedTime"
+                )
+              }
+              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E7E6E2] bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-[#52525B] transition-[background-color,color] duration-150 hover:bg-zinc-50 hover:text-[#18181B]"
+              title="Đổi tiêu chí sắp xếp"
+            >
+              <ArrowDownUp className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {sortBy === "name"
+                  ? "Tên"
+                  : sortBy === "size"
+                    ? "Dung lượng"
+                    : "Mới sửa"}
+              </span>
+            </button>
+
+            <div className="flex rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] p-0.5">
+              <button
+                type="button"
+                onClick={() => setLayoutMode("grid")}
+                aria-label="Chế độ lưới"
+                className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-[background-color,color] duration-150 ${
+                  layoutMode === "grid"
+                    ? "bg-white text-[#18181B] ring-1 ring-[#E7E6E2]"
+                    : "text-[#71717A] hover:text-[#18181B]"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode("list")}
+                aria-label="Chế độ danh sách"
+                className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-[background-color,color] duration-150 ${
+                  layoutMode === "list"
+                    ? "bg-white text-[#18181B] ring-1 ring-[#E7E6E2]"
+                    : "text-[#71717A] hover:text-[#18181B]"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={fetchFiles}
+              aria-label="Làm mới"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[#E7E6E2] bg-white text-[#52525B] transition-[background-color,color] duration-150 hover:bg-zinc-50 hover:text-[#18181B]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
+              />
+            </button>
+          </div>
+        </header>
+
+        {/* Sub-header: Breadcrumbs + Type Filter Chips */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2F1ED] px-4 py-2.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-1 text-[13.5px]">
+            {activeView === "my-drive" ? (
+              breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                return (
+                  <div key={crumb.id} className="flex min-w-0 items-center gap-1">
+                    {idx > 0 && (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenFolder(crumb.id)}
+                      className={`truncate rounded-md px-1.5 py-0.5 transition-[background-color,color] duration-150 ${
+                        isLast
+                          ? "font-semibold text-[#18181B]"
+                          : "cursor-pointer font-medium text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                      }`}
+                    >
+                      {crumb.name}
+                    </button>
+                  </div>
+                );
+              })
+            ) : (
+              <span className="font-semibold text-[#18181B]">
+                {VIEW_TITLES[activeView]}
+              </span>
+            )}
+          </div>
+
+          {/* Quick File-Type Filter Chips */}
+          {activeView !== "photos" && (
+            <div className="flex items-center gap-1 overflow-x-auto">
+              {TYPE_FILTERS.map((f) => {
+                const count = filterCounts[f.id];
+                if (f.id !== "all" && count === 0) return null;
+                const active = typeFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setTypeFilter(f.id)}
+                    className={`flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition-[background-color,color] duration-150 ${
+                      active
+                        ? "bg-[#18181B] text-white"
+                        : "bg-[#F2F1ED] text-[#52525B] hover:bg-[#E7E6E2] hover:text-[#18181B]"
+                    }`}
+                  >
+                    <span>{f.label}</span>
+                    <span
+                      className={`font-mono text-[10.5px] tabular-nums ${
+                        active ? "text-zinc-300" : "text-[#71717A]"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Workspace Content + Docked Right Panel (AI Assistant OR File Preview) */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+            {activeView === "photos" ? (
+              <PhotosPickerView
+                isGoogleAuthenticated={Boolean(session?.authenticated)}
+                safeMode={safeMode}
+                onConnectGoogle={handleConnectGoogle}
+                onSavedToDrive={(filename) => {
+                  pushToast(`Đã lưu "${filename}" vào Google Drive`);
+                }}
+                onNotify={pushToast}
+              />
+            ) : loading && items.length === 0 ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="h-36 animate-pulse rounded-xl border border-[#F2F1ED] bg-[#FAF9F7]"
+                  />
+                ))}
+              </div>
+            ) : filteredItems.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-24 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#F2F1ED] text-[#71717A]">
+                  <FolderOpen className="h-6 w-6" />
+                </div>
+                <h3 className="mt-4 text-[15px] font-semibold text-[#18181B]">
+                  {searchQuery
+                    ? `Không tìm thấy tệp chứa "${searchQuery}"`
+                    : typeFilter !== "all"
+                      ? "Không có tệp thuộc loại này trong thư mục hiện tại"
+                      : activeView === "trash"
+                        ? "Thùng rác đang trống"
+                        : "Thư mục này chưa có tệp nào"}
+                </h3>
+                <p className="mt-1 max-w-sm text-[13px] text-[#71717A]">
+                  {searchQuery
+                    ? "Bạn có thể hỏi Trợ lý AI để tìm theo ngữ nghĩa hoặc nội dung bên trong tệp."
+                    : "Kéo thả tệp vào đây hoặc nhấn Tải lên để thêm tài liệu mới."}
+                </p>
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => handleAskAiFromTopBar()}
+                    className="mt-4 inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 py-2 text-[13px] font-medium text-white hover:bg-[#1D4ED8]"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Hỏi Trợ lý AI về &ldquo;{searchQuery}&rdquo;
+                  </button>
+                )}
+              </div>
+            ) : layoutMode === "grid" ? (
+              <div className="space-y-6">
+                {/* Folders Section — single click opens immediately */}
+                {folders.length > 0 && (
+                  <section>
+                    <h2 className="mb-3 text-[12px] font-semibold text-[#71717A]">
+                      Thư mục ({folders.length})
+                    </h2>
+                    <div
+                      className={`grid grid-cols-1 gap-2.5 sm:grid-cols-2 ${
+                        hasRightPane
+                          ? "xl:grid-cols-2 2xl:grid-cols-3"
+                          : "lg:grid-cols-3 xl:grid-cols-4"
+                      }`}
+                    >
+                      {folders.map((folder) => (
+                        <div
+                          key={folder.id}
+                          onClick={() => handleOpenFolder(folder.id)}
+                          className="group relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-[#E7E6E2] bg-white px-3.5 py-3 transition-[border-color,background-color] duration-150 hover:border-zinc-300 hover:bg-[#FAF9F7]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <FileIcon item={folder} size="sm" />
+                            <div className="min-w-0">
+                              <div className="truncate text-[13.5px] font-medium text-[#18181B]">
+                                {folder.name}
+                              </div>
+                              <div className="whitespace-nowrap text-[11.5px] text-[#71717A]">
+                                {formatRelativeDate(folder.modifiedTime)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {folder.starred && (
+                              <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                            )}
+                            <ItemActionMenu
+                              item={folder}
+                              isOpen={openMenuId === folder.id}
+                              onToggle={() =>
+                                setOpenMenuId(
+                                  openMenuId === folder.id ? null : folder.id
+                                )
+                              }
+                              onOpen={() => handleOpenFolder(folder.id)}
+                              onDownload={() => handleDownload(folder)}
+                              onRename={() => setRenameTarget(folder)}
+                              onMove={() => openMoveModal(folder)}
+                              onToggleStar={() => handleToggleStar(folder)}
+                              onTrash={() => handleTrash(folder)}
+                              onRestore={() => handleRestore(folder)}
+                              onDeletePermanent={() =>
+                                handleDeletePermanent(folder)
+                              }
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Files Section */}
+                {files.length > 0 && (
+                  <section>
+                    <h2 className="mb-3 text-[12px] font-semibold text-[#71717A]">
+                      Tệp ({files.length})
+                    </h2>
+                    <div
+                      className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+                        hasRightPane
+                          ? "xl:grid-cols-2 2xl:grid-cols-3"
+                          : "lg:grid-cols-3 xl:grid-cols-4"
+                      }`}
+                    >
+                      {files.map((file) => {
+                        const isSelected =
+                          rightPane === "preview" &&
+                          selectedItem?.id === file.id;
+                        const imagePreview =
+                          file.mimeType.startsWith("image/") &&
+                          file.previewContent?.startsWith("data:")
+                            ? file.previewContent
+                            : file.thumbnailLink;
+
+                        return (
+                          <div
+                            key={file.id}
+                            onClick={() => handleSelectFile(file, false)}
+                            className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border transition-[border-color,background-color] duration-150 ${
+                              isSelected
+                                ? "border-[#2563EB] bg-blue-50/25 ring-2 ring-blue-500/15"
+                                : "border-[#E7E6E2] bg-white hover:border-zinc-300 hover:bg-[#FAF9F7]/50"
+                            }`}
+                          >
+                            {/* Preview Thumbnail Area */}
+                            <div className="relative flex h-32 items-center justify-center overflow-hidden border-b border-[#F2F1ED] bg-[#FAF9F7]">
+                              {safeMode ? (
+                                <div className="flex flex-col items-center gap-1.5">
+                                  <FileIcon item={file} size="md" />
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#71717A]">
+                                    <EyeOff className="h-3 w-3" />
+                                    Đã ẩn xem trước
+                                  </span>
+                                </div>
+                              ) : imagePreview ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={imagePreview}
+                                  alt={file.name}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                />
+                              ) : (
+                                <FileIcon item={file} size="lg" />
+                              )}
+
+                              {!file.trashed && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleStar(file);
+                                  }}
+                                  aria-label="Gắn sao"
+                                  className={`absolute left-2.5 top-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-white/90 backdrop-blur-xs transition-opacity duration-150 ${
+                                    file.starred
+                                      ? "opacity-100"
+                                      : "opacity-0 group-hover:opacity-100"
+                                  }`}
+                                >
+                                  <Star
+                                    className={`h-3.5 w-3.5 ${
+                                      file.starred
+                                        ? "fill-amber-400 text-amber-500"
+                                        : "text-[#71717A]"
+                                    }`}
+                                  />
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Card Footer */}
+                            <div className="flex items-start justify-between gap-2 p-3">
+                              <div className="min-w-0">
+                                <div className="truncate text-[13.5px] font-medium text-[#18181B]">
+                                  {file.name}
+                                </div>
+                                <div className="mt-1 flex items-center gap-2 text-[11.5px] text-[#71717A]">
+                                  <span className="font-mono tabular-nums">
+                                    {formatBytes(file.size)}
+                                  </span>
+                                  <span>·</span>
+                                  <span>
+                                    {formatRelativeDate(file.modifiedTime)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <ItemActionMenu
+                                item={file}
+                                isOpen={openMenuId === file.id}
+                                onToggle={() =>
+                                  setOpenMenuId(
+                                    openMenuId === file.id ? null : file.id
+                                  )
+                                }
+                                onOpen={() => handleSelectFile(file, false)}
+                                onDownload={() => handleDownload(file)}
+                                onRename={() => setRenameTarget(file)}
+                                onMove={() => openMoveModal(file)}
+                                onToggleStar={() => handleToggleStar(file)}
+                                onTrash={() => handleTrash(file)}
+                                onRestore={() => handleRestore(file)}
+                                onDeletePermanent={() =>
+                                  handleDeletePermanent(file)
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+              </div>
+            ) : (
+              /* List Table View */
+              <div className="overflow-hidden rounded-xl border border-[#E7E6E2]">
+                <table className="w-full border-collapse text-left">
+                  <thead>
+                    <tr className="border-b border-[#E7E6E2] bg-[#FAF9F7] text-[12px] font-semibold text-[#71717A]">
+                      <th className="px-4 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("name")}
+                          className="cursor-pointer hover:text-[#18181B]"
+                        >
+                          Tên
+                        </button>
+                      </th>
+                      <th className="hidden px-4 py-2.5 sm:table-cell">Loại</th>
+                      <th className="hidden px-4 py-2.5 md:table-cell">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("modifiedTime")}
+                          className="cursor-pointer hover:text-[#18181B]"
+                        >
+                          Sửa đổi
+                        </button>
+                      </th>
+                      <th className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("size")}
+                          className="cursor-pointer hover:text-[#18181B]"
+                        >
+                          Kích thước
+                        </button>
+                      </th>
+                      <th className="w-12 px-2 py-2.5" />
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F1ED] text-[13.5px]">
+                    {filteredItems.map((item) => {
+                      const isSelected =
+                        rightPane === "preview" &&
+                        selectedItem?.id === item.id;
+                      return (
+                        <tr
+                          key={item.id}
+                          onClick={() => handleSelectFile(item, false)}
+                          className={`cursor-pointer transition-colors duration-100 ${
+                            isSelected ? "bg-blue-50/50" : "hover:bg-[#FAF9F7]"
+                          }`}
+                        >
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-3">
+                              <FileIcon item={item} size="sm" />
+                              <span className="truncate font-medium text-[#18181B]">
+                                {item.name}
+                              </span>
+                              {item.starred && (
+                                <Star className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400" />
+                              )}
+                            </div>
+                          </td>
+                          <td className="hidden px-4 py-2.5 text-[12.5px] text-[#71717A] sm:table-cell">
+                            {getFileKindLabel(item)}
+                          </td>
+                          <td className="hidden px-4 py-2.5 text-[12.5px] text-[#71717A] md:table-cell">
+                            {formatRelativeDate(item.modifiedTime)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono text-[12.5px] tabular-nums text-[#52525B]">
+                            {item.isFolder ? "—" : formatBytes(item.size)}
+                          </td>
+                          <td className="px-2 py-2.5 text-right">
+                            <ItemActionMenu
+                              item={item}
+                              isOpen={openMenuId === item.id}
+                              onToggle={() =>
+                                setOpenMenuId(
+                                  openMenuId === item.id ? null : item.id
+                                )
+                              }
+                              onOpen={() => handleSelectFile(item, false)}
+                              onDownload={() => handleDownload(item)}
+                              onRename={() => setRenameTarget(item)}
+                              onMove={() => openMoveModal(item)}
+                              onToggleStar={() => handleToggleStar(item)}
+                              onTrash={() => handleTrash(item)}
+                              onRestore={() => handleRestore(item)}
+                              onDeletePermanent={() =>
+                                handleDeletePermanent(item)
+                              }
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Docked Right Pane: AI Assistant OR File Preview */}
+          <div className="hidden h-full lg:block">
+            {rightPane === "ai" && (
+              <AiAssistantPanel
+                open
+                onClose={() => setRightPane("none")}
+                onSelectMatch={handleAiSelectMatch}
+                onOpenAiSettings={() => setAiSettingsOpen(true)}
+                aiConfig={session?.ai || null}
+                currentFiles={items}
+                mode={driveMode}
+                externalQuery={aiExternalQuery}
+                turns={aiTurns}
+                onTurnsChange={setAiTurns}
+              />
+            )}
+            {rightPane === "preview" && (
+              <FilePreviewDrawer
+                key={`${selectedItem?.id || "none"}:${safeMode ? "safe" : "open"}`}
+                item={selectedItem}
+                mode={driveMode}
+                safeMode={safeMode}
+                canReturnToAi={openedFromAi || aiTurns.length > 0}
+                onReturnToAi={() => setRightPane("ai")}
+                onClose={() => {
+                  setRightPane("none");
+                  setSelectedItem(null);
+                }}
+                onDownload={handleDownload}
+                onRename={(item) => setRenameTarget(item)}
+                onMove={(item) => openMoveModal(item)}
+                onToggleStar={handleToggleStar}
+                onTrash={handleTrash}
+                onRestore={handleRestore}
+                onDeletePermanent={handleDeletePermanent}
+              />
+            )}
+          </div>
+        </div>
+      </main>
+
+      {/* Mobile Slide-Over Right Pane (AI Assistant OR File Preview) */}
+      {hasRightPane && (
+        <div
+          className="fixed inset-0 z-40 flex justify-end bg-black/30 lg:hidden"
+          onMouseDown={(e) =>
+            e.target === e.currentTarget && setRightPane("none")
+          }
+        >
+          {rightPane === "ai" ? (
+            <AiAssistantPanel
+              open
+              onClose={() => setRightPane("none")}
+              onSelectMatch={handleAiSelectMatch}
+              onOpenAiSettings={() => setAiSettingsOpen(true)}
+              aiConfig={session?.ai || null}
+              currentFiles={items}
+              mode={driveMode}
+              externalQuery={aiExternalQuery}
+              turns={aiTurns}
+              onTurnsChange={setAiTurns}
+            />
+          ) : (
+            <FilePreviewDrawer
+              key={`${selectedItem?.id || "none"}:${safeMode ? "safe" : "open"}`}
+              item={selectedItem}
+              mode={driveMode}
+              safeMode={safeMode}
+              canReturnToAi={openedFromAi || aiTurns.length > 0}
+              onReturnToAi={() => setRightPane("ai")}
+              onClose={() => {
+                setRightPane("none");
+                setSelectedItem(null);
+              }}
+              onDownload={handleDownload}
+              onRename={(item) => setRenameTarget(item)}
+              onMove={(item) => openMoveModal(item)}
+              onToggleStar={handleToggleStar}
+              onTrash={handleTrash}
+              onRestore={handleRestore}
+              onDeletePermanent={handleDeletePermanent}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Drag & Drop Full-Screen Overlay */}
+      {isDraggingOver && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-blue-600/10 backdrop-blur-[2px]">
+          <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-[#2563EB] bg-white px-10 py-8 shadow-2xl">
+            <UploadCloud className="h-10 w-10 text-[#2563EB]" />
+            <p className="mt-3 text-[15px] font-semibold text-[#18181B]">
+              Thả tệp vào đây để tải lên
+            </p>
+            <p className="mt-1 text-[12.5px] text-[#71717A]">
+              Sẽ lưu vào thư mục hiện tại
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Focused Modals (Forms & Configuration only) */}
+      <AiSettingsModal
+        open={aiSettingsOpen}
+        onClose={() => setAiSettingsOpen(false)}
+        config={session?.ai || null}
+        onSaved={(updatedAi) => {
+          setSession((prev) => (prev ? { ...prev, ai: updatedAi } : prev));
+          pushToast(
+            `Đã lưu AI Provider: ${updatedAi.provider.toUpperCase()} (${updatedAi.activeModel})`
+          );
+        }}
+      />
+
+      <NewFolderModal
+        open={newFolderOpen}
+        onClose={() => setNewFolderOpen(false)}
+        onCreate={handleCreateFolder}
+      />
+
+      <RenameModal
+        item={renameTarget}
+        onClose={() => setRenameTarget(null)}
+        onRename={handleRename}
+      />
+
+      <MoveModal
+        item={moveTarget}
+        folders={allFolders}
+        onClose={() => setMoveTarget(null)}
+        onMove={handleMove}
+      />
+
+      <OAuthSetupModal
+        open={oauthSetupOpen}
+        onClose={() => setOauthSetupOpen(false)}
+      />
+
+      {/* Toast Stack */}
+      <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`animate-toast-enter rounded-xl px-4 py-2.5 text-[13px] font-medium shadow-lg ${
+              t.tone === "error"
+                ? "bg-rose-600 text-white"
+                : "bg-[#18181B] text-white"
+            }`}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface ItemActionMenuProps {
+  item: DriveItem;
+  isOpen: boolean;
+  onToggle: () => void;
+  onOpen: () => void;
+  onDownload: () => void;
+  onRename: () => void;
+  onMove: () => void;
+  onToggleStar: () => void;
+  onTrash: () => void;
+  onRestore: () => void;
+  onDeletePermanent: () => void;
+}
+
+function ItemActionMenu({
+  item,
+  isOpen,
+  onToggle,
+  onOpen,
+  onDownload,
+  onRename,
+  onMove,
+  onToggleStar,
+  onTrash,
+  onRestore,
+  onDeletePermanent,
+}: ItemActionMenuProps) {
+  return (
+    <div
+      className="relative"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label="Thao tác"
+        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-[background-color,color] duration-150 hover:bg-zinc-100 hover:text-[#18181B]"
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+
+      {isOpen && (
+        <div className="animate-modal-enter absolute right-0 top-8 z-30 w-48 origin-top-right rounded-xl border border-[#E7E6E2] bg-white p-1.5 text-[13px] shadow-xl">
+          <button
+            type="button"
+            onClick={() => {
+              onToggle();
+              onOpen();
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-[#71717A]" />
+            {item.isFolder ? "Mở thư mục" : "Xem trước"}
+          </button>
+
+          {!item.trashed && (
+            <>
+              {!item.isFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggle();
+                    onDownload();
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#71717A]" />
+                  Tải xuống
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle();
+                  onRename();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[#71717A]" />
+                Đổi tên
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle();
+                  onMove();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+              >
+                <FolderInput className="h-3.5 w-3.5 text-[#71717A]" />
+                Di chuyển
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle();
+                  onToggleStar();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${
+                    item.starred
+                      ? "fill-amber-400 text-amber-500"
+                      : "text-[#71717A]"
+                  }`}
+                />
+                {item.starred ? "Bỏ gắn sao" : "Gắn sao"}
+              </button>
+              <div className="my-1 h-px bg-[#F2F1ED]" />
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle();
+                  onTrash();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Chuyển vào thùng rác
+              </button>
+            </>
+          )}
+
+          {item.trashed && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle();
+                  onRestore();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#2563EB] hover:bg-blue-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Khôi phục
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle();
+                  onDeletePermanent();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Xóa vĩnh viễn
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

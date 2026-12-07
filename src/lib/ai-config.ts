@@ -1,0 +1,166 @@
+import { cookies } from "next/headers";
+import { SignJWT, jwtVerify } from "jose";
+import type { AiConfigPublic, AiProviderId } from "@/types/drive";
+
+const AI_CONFIG_COOKIE = "gdrive_ai_config";
+
+export interface StoredAiConfig {
+  provider: AiProviderId;
+  geminiApiKey?: string;
+  geminiModel?: string;
+  openAiApiKey?: string;
+  openAiModel?: string;
+  ollamaBaseUrl?: string;
+  ollamaModel?: string;
+  ollamaEmbedModel?: string;
+}
+
+export interface ResolvedAiConfig {
+  provider: AiProviderId;
+  geminiApiKey: string;
+  geminiModel: string;
+  openAiApiKey: string;
+  openAiModel: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  ollamaEmbedModel: string;
+}
+
+function getSecretKey(): Uint8Array {
+  const secret =
+    process.env.SESSION_SECRET ||
+    "gg-drive-manager-local-dev-secret-change-in-production-32bytes";
+  return new TextEncoder().encode(secret);
+}
+
+export async function saveAiConfigCookie(patch: Partial<StoredAiConfig>) {
+  const current = await getStoredAiConfigCookie();
+  const merged: StoredAiConfig = {
+    provider: patch.provider ?? current?.provider ?? "none",
+    geminiApiKey:
+      patch.geminiApiKey !== undefined
+        ? patch.geminiApiKey
+        : current?.geminiApiKey,
+    geminiModel:
+      patch.geminiModel !== undefined
+        ? patch.geminiModel
+        : current?.geminiModel,
+    openAiApiKey:
+      patch.openAiApiKey !== undefined
+        ? patch.openAiApiKey
+        : current?.openAiApiKey,
+    openAiModel:
+      patch.openAiModel !== undefined
+        ? patch.openAiModel
+        : current?.openAiModel,
+    ollamaBaseUrl:
+      patch.ollamaBaseUrl !== undefined
+        ? patch.ollamaBaseUrl
+        : current?.ollamaBaseUrl,
+    ollamaModel:
+      patch.ollamaModel !== undefined
+        ? patch.ollamaModel
+        : current?.ollamaModel,
+    ollamaEmbedModel:
+      patch.ollamaEmbedModel !== undefined
+        ? patch.ollamaEmbedModel
+        : current?.ollamaEmbedModel,
+  };
+
+  const token = await new SignJWT(merged as unknown as Record<string, unknown>)
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime("90d")
+    .sign(getSecretKey());
+
+  const cookieStore = await cookies();
+  cookieStore.set(AI_CONFIG_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 90,
+  });
+}
+
+async function getStoredAiConfigCookie(): Promise<StoredAiConfig | null> {
+  try {
+    const cookieStore = await cookies();
+    const raw = cookieStore.get(AI_CONFIG_COOKIE)?.value;
+    if (!raw) return null;
+    const { payload } = await jwtVerify(raw, getSecretKey());
+    return payload as unknown as StoredAiConfig;
+  } catch {
+    return null;
+  }
+}
+
+export async function getResolvedAiConfig(): Promise<ResolvedAiConfig> {
+  const stored = await getStoredAiConfigCookie();
+
+  const geminiApiKey = (stored?.geminiApiKey || process.env.GEMINI_API_KEY || "").trim();
+  const openAiApiKey = (stored?.openAiApiKey || process.env.OPENAI_API_KEY || "").trim();
+  const ollamaBaseUrl = (
+    stored?.ollamaBaseUrl ||
+    process.env.OLLAMA_BASE_URL ||
+    "http://localhost:11434"
+  )
+    .trim()
+    .replace(/\/$/, "");
+  const ollamaModel = (stored?.ollamaModel || process.env.OLLAMA_MODEL || "qwen2.5:7b").trim();
+  const ollamaEmbedModel = (
+    stored?.ollamaEmbedModel ||
+    process.env.OLLAMA_EMBED_MODEL ||
+    "nomic-embed-text"
+  ).trim();
+  const geminiModel = (stored?.geminiModel || "gemini-3.5-flash-lite").trim();
+  const openAiModel = (stored?.openAiModel || "gpt-4o-mini").trim();
+
+  let provider: AiProviderId = stored?.provider || "none";
+  if (provider === "none") {
+    if (geminiApiKey) provider = "gemini";
+    else if (openAiApiKey) provider = "openai";
+    else if (process.env.OLLAMA_MODEL || process.env.OLLAMA_BASE_URL) provider = "ollama";
+  }
+
+  return {
+    provider,
+    geminiApiKey,
+    geminiModel,
+    openAiApiKey,
+    openAiModel,
+    ollamaBaseUrl,
+    ollamaModel,
+    ollamaEmbedModel,
+  };
+}
+
+export async function getPublicAiConfig(): Promise<AiConfigPublic> {
+  const cfg = await getResolvedAiConfig();
+  const configured =
+    (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
+    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||
+    (cfg.provider === "ollama" && Boolean(cfg.ollamaBaseUrl && cfg.ollamaModel));
+
+  const activeModel =
+    cfg.provider === "gemini"
+      ? cfg.geminiModel
+      : cfg.provider === "openai"
+        ? cfg.openAiModel
+        : cfg.provider === "ollama"
+          ? cfg.ollamaModel
+          : "";
+
+  return {
+    provider: cfg.provider,
+    configured,
+    hasGeminiKey: Boolean(cfg.geminiApiKey),
+    hasOpenAiKey: Boolean(cfg.openAiApiKey),
+    geminiModel: cfg.geminiModel,
+    openAiModel: cfg.openAiModel,
+    ollamaBaseUrl: cfg.ollamaBaseUrl,
+    ollamaModel: cfg.ollamaModel,
+    ollamaEmbedModel: cfg.ollamaEmbedModel,
+    activeModel,
+  };
+}

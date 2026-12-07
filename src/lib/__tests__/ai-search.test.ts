@@ -1,0 +1,388 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { DriveItem } from "@/types/drive";
+import { AiNotConfiguredError, runRealAiSearch } from "@/lib/ai-search";
+import * as aiConfig from "@/lib/ai-config";
+
+function makeFiles(count: number): DriveItem[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    id: `file-${idx}`,
+    name: idx === 5 ? "React-Music-Player.zip" : `Document-${idx}.pdf`,
+    mimeType: idx === 5 ? "application/zip" : "application/pdf",
+    isFolder: false,
+    size: 1024 * (idx + 1),
+    modifiedTime: "2026-12-01T10:00:00.000Z",
+    createdTime: "2026-12-01T10:00:00.000Z",
+    parents: ["root"],
+    starred: false,
+    trashed: false,
+  }));
+}
+
+describe("runRealAiSearch", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalThis.__driveEmbeddingCache = undefined;
+  });
+
+  it("throws AiNotConfiguredError when no AI provider is configured", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "none",
+      geminiApiKey: "",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    await expect(runRealAiSearch("tìm file", makeFiles(3))).rejects.toBeInstanceOf(
+      AiNotConfiguredError
+    );
+  });
+
+  it("chunks Gemini batchEmbedContents to stay under 100 items and caches embeddings", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const embedBatchSizes: number[] = [];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          requests: Array<unknown>;
+        };
+        embedBatchSizes.push(body.requests.length);
+        return new Response(
+          JSON.stringify({
+            embeddings: body.requests.map((_, i) => ({
+              values: [i === 0 ? 1 : 0.5, 0.5],
+            })),
+          }),
+          { status: 200 }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      answer: "Tìm thấy file React-Music-Player.zip",
+                      interpretedIntent: "Tìm dự án React",
+                      explanation: "Có 1 file dự án React khớp.",
+                      matches: [
+                        {
+                          id: "file-5",
+                          relevanceScore: 96,
+                          matchReason: "Tên file chứa React",
+                        },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const files = makeFiles(120);
+    const first = await runRealAiSearch("tìm dự án React", files);
+
+    // 1 query + 120 files = 121 texts -> chunked into [80, 41] (strictly <= 80)
+    expect(embedBatchSizes).toEqual([80, 41]);
+    expect(first.usedEmbeddings).toBe(true);
+    expect(first.totalScanned).toBe(120);
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0].id).toBe("file-5");
+
+    // Second query should hit cache and only embed the 1 new query string
+    embedBatchSizes.length = 0;
+    const second = await runRealAiSearch("câu hỏi thứ hai", files);
+    expect(embedBatchSizes).toEqual([1]);
+    expect(second.usedEmbeddings).toBe(true);
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("gracefully falls back to LLM-only if embedding endpoint fails", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        return new Response("embed failed", { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: "```json\n{\"answer\":\"OK\",\"interpretedIntent\":\"Test\",\"explanation\":\"Done\",\"matches\":[{\"id\":\"file-0\",\"relevanceScore\":88,\"matchReason\":\"Matched\"}]}\n```",
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const result = await runRealAiSearch("test", makeFiles(2));
+    expect(result.usedEmbeddings).toBe(false);
+    expect(result.items[0].id).toBe("file-0");
+    expect(result.answer).toBe("OK");
+  });
+
+  it("preserves follow-up contextFileIds, hydrates file text, and sends images to Gemini Vision", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const files: DriveItem[] = [
+      {
+        id: "js-1",
+        name: "PuzzleSkipHelper.js",
+        mimeType: "application/javascript",
+        isFolder: false,
+        size: 1200,
+        modifiedTime: "2026-12-01T10:00:00.000Z",
+        createdTime: "2026-12-01T10:00:00.000Z",
+        parents: ["root"],
+        starred: false,
+        trashed: false,
+      },
+      {
+        id: "img-1",
+        name: "photo.jpg",
+        mimeType: "image/jpeg",
+        isFolder: false,
+        size: 50000,
+        modifiedTime: "2026-12-01T10:00:00.000Z",
+        createdTime: "2026-12-01T10:00:00.000Z",
+        parents: ["root"],
+        starred: false,
+        trashed: false,
+      },
+    ];
+
+    let capturedLlmBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          requests: Array<unknown>;
+        };
+        return new Response(
+          JSON.stringify({
+            embeddings: body.requests.map(() => ({ values: [1, 0] })),
+          }),
+          { status: 200 }
+        );
+      }
+      capturedLlmBody = JSON.parse(String(init?.body || "{}"));
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      answer: "PuzzleSkipHelper.js chứa hàm bỏ qua câu đố, còn photo.jpg là ảnh phong cảnh.",
+                      interpretedIntent: "Giải thích nội dung các tệp ở lượt trước",
+                      explanation: "Đã đọc mã nguồn và quan sát ảnh.",
+                      matches: [
+                        { id: "js-1", relevanceScore: 98, matchReason: "File JS từ lượt trước" },
+                        { id: "img-1", relevanceScore: 95, matchReason: "Ảnh từ lượt trước" },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const result = await runRealAiSearch("nội dung của các file đó là gì?", files, {
+      history: [
+        {
+          query: "tìm file js và ảnh",
+          answer: "Có 2 file.",
+          fileIds: ["js-1", "img-1"],
+          fileNames: ["PuzzleSkipHelper.js", "photo.jpg"],
+        },
+      ],
+      contextFileIds: ["js-1", "img-1"],
+      contentLoader: async (item) =>
+        item.id === "js-1" ? "function skipPuzzle() { return true; }" : null,
+      imageLoader: async (item) =>
+        item.id === "img-1"
+          ? { mimeType: "image/jpeg", base64: "AAAA" }
+          : null,
+    });
+
+    expect(result.answer).toContain("PuzzleSkipHelper.js");
+    const parts = (
+      capturedLlmBody as unknown as {
+        contents: Array<{ parts: Array<{ text?: string; inlineData?: { data: string } }> }>;
+      }
+    ).contents[0].parts;
+    // Prompt includes hydrated JS source code + conversation history
+    expect(parts[0].text).toContain("function skipPuzzle()");
+    expect(parts[0].text).toContain("Lịch sử hội thoại gần nhất");
+    // Second part is the inline image for Gemini Vision
+    expect(parts[1].inlineData?.data).toBe("AAAA");
+  });
+
+  it("sends full video/mp4 inlineData for <= 15MB videos and thumbnail for large videos to Gemini", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const videos: DriveItem[] = [
+      {
+        id: "vid-small",
+        name: "Uo9ALT-l.mp4",
+        mimeType: "video/mp4",
+        isFolder: false,
+        size: 432_000,
+        modifiedTime: "2026-12-01T10:00:00.000Z",
+        createdTime: "2026-12-01T10:00:00.000Z",
+        parents: ["root"],
+        starred: false,
+        trashed: false,
+      },
+      {
+        id: "vid-large",
+        name: "BigMovie.mp4",
+        mimeType: "video/mp4",
+        isFolder: false,
+        size: 50_000_000,
+        modifiedTime: "2026-12-01T10:00:00.000Z",
+        createdTime: "2026-12-01T10:00:00.000Z",
+        parents: ["root"],
+        starred: false,
+        trashed: false,
+      },
+    ];
+
+    let capturedParts: Array<{
+      text?: string;
+      inlineData?: { mimeType: string; data: string };
+    }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          requests: Array<unknown>;
+        };
+        return new Response(
+          JSON.stringify({
+            embeddings: body.requests.map(() => ({ values: [1, 0] })),
+          }),
+          { status: 200 }
+        );
+      }
+      const parsed = JSON.parse(String(init?.body || "{}")) as {
+        contents: Array<{
+          parts: Array<{
+            text?: string;
+            inlineData?: { mimeType: string; data: string };
+          }>;
+        }>;
+      };
+      capturedParts = parsed.contents[0].parts;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      answer: "Video Uo9ALT-l.mp4 là clip demo ngắn, BigMovie.mp4 hiển thị ảnh bìa.",
+                      interpretedIntent: "Xem nội dung video",
+                      explanation: "Đã phân tích video và thumbnail.",
+                      matches: [
+                        { id: "vid-small", relevanceScore: 95, matchReason: "Video ngắn" },
+                        { id: "vid-large", relevanceScore: 90, matchReason: "Video lớn" },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    await runRealAiSearch("nội dung 2 video đó là gì?", videos, {
+      contextFileIds: ["vid-small", "vid-large"],
+      mediaLoader: async (item) =>
+        item.id === "vid-small"
+          ? { mimeType: "video/mp4", base64: "VIDEODATA", kind: "video" }
+          : {
+              mimeType: "image/jpeg",
+              base64: "THUMBDATA",
+              kind: "video-thumbnail",
+            },
+    });
+
+    expect(capturedParts[0].text).toContain("Video đầy đủ (xem cả hình & tiếng)");
+    expect(capturedParts[0].text).toContain("Ảnh đại diện (thumbnail) của video lớn");
+    expect(capturedParts[1].inlineData).toEqual({
+      mimeType: "video/mp4",
+      data: "VIDEODATA",
+    });
+    expect(capturedParts[2].inlineData).toEqual({
+      mimeType: "image/jpeg",
+      data: "THUMBDATA",
+    });
+  });
+});

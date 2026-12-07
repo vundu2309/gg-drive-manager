@@ -1,0 +1,626 @@
+import { getResolvedAiConfig, type ResolvedAiConfig } from "@/lib/ai-config";
+import type {
+  AiSearchMatch,
+  AiSearchResponse,
+  DriveItem,
+} from "@/types/drive";
+
+export class AiNotConfiguredError extends Error {
+  code = "AI_NOT_CONFIGURED";
+  constructor(message: string) {
+    super(message);
+  }
+}
+
+export interface AiConversationTurnInput {
+  query: string;
+  answer?: string;
+  fileIds?: string[];
+  fileNames?: string[];
+}
+
+export interface LoadedMediaForAi {
+  mimeType: string;
+  base64: string;
+  kind?: "image" | "video" | "video-thumbnail" | "pdf";
+}
+
+export interface RunAiSearchOptions {
+  history?: AiConversationTurnInput[];
+  contextFileIds?: string[];
+  contentLoader?: (item: DriveItem) => Promise<string | null>;
+  imageLoader?: (
+    item: DriveItem
+  ) => Promise<{ mimeType: string; base64: string } | null>;
+  mediaLoader?: (item: DriveItem) => Promise<LoadedMediaForAi | null>;
+}
+
+declare global {
+  var __driveEmbeddingCache: Map<string, number[]> | undefined;
+}
+
+function getEmbeddingCache(): Map<string, number[]> {
+  if (!globalThis.__driveEmbeddingCache) {
+    globalThis.__driveEmbeddingCache = new Map();
+  }
+  return globalThis.__driveEmbeddingCache;
+}
+
+function cosineSimilarity(a: number[], b: number[]): number {
+  if (a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  if (normA === 0 || normB === 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
+
+function buildFileDocumentText(item: DriveItem): string {
+  const parts = [
+    `Tên tệp: ${item.name}`,
+    `Loại: ${item.isFolder ? "Thư mục" : item.mimeType}`,
+    `Dung lượng: ${(item.size / (1024 * 1024)).toFixed(2)} MB`,
+    `Sửa đổi: ${item.modifiedTime.slice(0, 10)}`,
+    item.starred ? "Trạng thái: Đã gắn sao (quan trọng)" : "",
+    item.trashed ? "Trạng thái: Đang ở trong thùng rác" : "",
+    item.description ? `Mô tả: ${item.description}` : "",
+    item.tags?.length ? `Thẻ: ${item.tags.join(", ")}` : "",
+    item.previewContent && !item.previewContent.startsWith("data:")
+      ? `Nội dung: ${item.previewContent.slice(0, 1200)}`
+      : "",
+  ];
+  return parts.filter(Boolean).join("\n");
+}
+
+async function computeEmbeddings(
+  texts: string[],
+  cfg: ResolvedAiConfig
+): Promise<number[][] | null> {
+  if (texts.length === 0) return [];
+
+  // Chunk into safe batch sizes (Gemini batchEmbedContents max is 100)
+  const CHUNK_SIZE = cfg.provider === "gemini" ? 80 : 100;
+  const chunks: string[][] = [];
+  for (let i = 0; i < texts.length; i += CHUNK_SIZE) {
+    chunks.push(texts.slice(i, i + CHUNK_SIZE));
+  }
+
+  try {
+    if (cfg.provider === "gemini") {
+      const model = "gemini-embedding-001";
+      const allVectors: number[][] = [];
+      // Run chunks sequentially in small batches to avoid hitting Gemini free-tier RPM spikes
+      for (const chunk of chunks) {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:batchEmbedContents?key=${encodeURIComponent(cfg.geminiApiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              requests: chunk.map((text) => ({
+                model: `models/${model}`,
+                content: { parts: [{ text }] },
+              })),
+            }),
+          }
+        );
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          embeddings?: Array<{ values?: number[] }>;
+        };
+        const vectors = (data.embeddings || []).map((e) => e.values || []);
+        if (vectors.length !== chunk.length) return null;
+        allVectors.push(...vectors);
+      }
+      return allVectors;
+    }
+
+    if (cfg.provider === "openai") {
+      const allVectors: number[][] = [];
+      for (const chunk of chunks) {
+        const res = await fetch("https://api.openai.com/v1/embeddings", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.openAiApiKey}`,
+          },
+          body: JSON.stringify({
+            model: "text-embedding-3-small",
+            input: chunk,
+          }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          data?: Array<{ index: number; embedding: number[] }>;
+        };
+        const sorted = (data.data || []).sort((a, b) => a.index - b.index);
+        const vectors = sorted.map((d) => d.embedding);
+        if (vectors.length !== chunk.length) return null;
+        allVectors.push(...vectors);
+      }
+      return allVectors;
+    }
+
+    if (cfg.provider === "ollama" && cfg.ollamaEmbedModel) {
+      const allVectors: number[][] = [];
+      for (const chunk of chunks) {
+        const res = await fetch(`${cfg.ollamaBaseUrl}/api/embed`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: cfg.ollamaEmbedModel,
+            input: chunk,
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { embeddings?: number[][] };
+        const vectors = data.embeddings || [];
+        if (vectors.length !== chunk.length) return null;
+        allVectors.push(...vectors);
+      }
+      return allVectors;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+async function rankByVectorSimilarity(
+  query: string,
+  files: DriveItem[],
+  cfg: ResolvedAiConfig
+): Promise<{
+  ranked: Array<{ file: DriveItem; similarity: number }>;
+  usedEmbeddings: boolean;
+}> {
+  const cache = getEmbeddingCache();
+  const embedNamespace =
+    cfg.provider === "ollama"
+      ? `ollama:${cfg.ollamaEmbedModel}`
+      : cfg.provider;
+
+  // Cap uncached embedding work per turn to 240 most recent files to stay fast & within API rate limits
+  const embedPool = files.slice(0, 240);
+  const missingFiles: DriveItem[] = [];
+  const missingTexts: string[] = [];
+
+  for (const file of embedPool) {
+    const key = `${embedNamespace}:${file.id}:${file.modifiedTime}`;
+    if (!cache.has(key)) {
+      missingFiles.push(file);
+      missingTexts.push(buildFileDocumentText(file));
+    }
+  }
+
+  const batchInputs = [query, ...missingTexts];
+  const vectors = await computeEmbeddings(batchInputs, cfg);
+
+  if (!vectors || vectors.length !== batchInputs.length) {
+    return {
+      ranked: files.map((file) => ({ file, similarity: 0 })),
+      usedEmbeddings: false,
+    };
+  }
+
+  const queryVector = vectors[0];
+  for (let i = 0; i < missingFiles.length; i++) {
+    const file = missingFiles[i];
+    const key = `${embedNamespace}:${file.id}:${file.modifiedTime}`;
+    cache.set(key, vectors[i + 1]);
+  }
+
+  const scored = files.map((file) => {
+    const key = `${embedNamespace}:${file.id}:${file.modifiedTime}`;
+    const docVec = cache.get(key);
+    const similarity = docVec
+      ? Math.max(0, cosineSimilarity(queryVector, docVec))
+      : 0;
+    return { file, similarity };
+  });
+
+  scored.sort((a, b) => b.similarity - a.similarity);
+  return { ranked: scored, usedEmbeddings: true };
+}
+
+interface LlmRagOutput {
+  answer?: string;
+  interpretedIntent?: string;
+  explanation?: string;
+  matches?: Array<{
+    id: string;
+    relevanceScore: number;
+    matchReason: string;
+  }>;
+}
+
+interface HydratedMediaPart {
+  fileId: string;
+  fileName: string;
+  mimeType: string;
+  base64: string;
+  kind: "image" | "video" | "video-thumbnail" | "pdf";
+}
+
+function buildRagPrompt(
+  query: string,
+  candidates: Array<{
+    file: DriveItem;
+    similarity: number;
+    isContextFile: boolean;
+    hydratedText?: string | null;
+  }>,
+  usedEmbeddings: boolean,
+  history: AiConversationTurnInput[],
+  attachedMedia: HydratedMediaPart[]
+): string {
+  const payload = candidates.slice(0, 50).map((c) => ({
+    id: c.file.id,
+    name: c.file.name,
+    mimeType: c.file.mimeType,
+    isFolder: c.file.isFolder,
+    isFromPreviousTurn: c.isContextFile,
+    sizeMB: Number((c.file.size / (1024 * 1024)).toFixed(2)),
+    modifiedTime: c.file.modifiedTime.slice(0, 10),
+    starred: c.file.starred,
+    trashed: c.file.trashed,
+    description: c.file.description || "",
+    contentExcerpt:
+      c.hydratedText ||
+      (c.file.previewContent && !c.file.previewContent.startsWith("data:")
+        ? c.file.previewContent.slice(0, 1200)
+        : ""),
+    ...(usedEmbeddings
+      ? { vectorSimilarityPct: Math.round(c.similarity * 100) }
+      : {}),
+  }));
+
+  const historySection =
+    history.length > 0
+      ? `\nLịch sử hội thoại gần nhất:\n${history
+          .slice(-4)
+          .map(
+            (h, idx) =>
+              `- Lượt ${idx + 1}: Người dùng hỏi "${h.query}" -> AI trả lời: "${h.answer || ""}" (Các tệp đã nhắc tới: ${(h.fileNames || []).join(", ")})`
+          )
+          .join("\n")}\n`
+      : "";
+
+  const mediaKindLabel = (kind: HydratedMediaPart["kind"]) =>
+    kind === "video"
+      ? "Video đầy đủ (xem cả hình & tiếng)"
+      : kind === "video-thumbnail"
+        ? "Ảnh đại diện (thumbnail) của video lớn"
+        : kind === "pdf"
+          ? "Tài liệu PDF đầy đủ"
+          : "Hình ảnh";
+
+  const mediaSection =
+    attachedMedia.length > 0
+      ? `\nNội dung đa phương tiện đính kèm trực tiếp cho bạn quan sát (theo đúng thứ tự): ${attachedMedia
+          .map(
+            (m, i) =>
+              `Tệp ${i + 1} [${mediaKindLabel(m.kind)}]: "${m.fileName}" (id: ${m.fileId})`
+          )
+          .join("; ")}. Hãy xem/đọc trực tiếp nội dung đính kèm để mô tả chính xác khi người dùng hỏi!\n`
+      : "";
+
+  return `Bạn là trợ lý AI RAG hội thoại nhiều lượt chuyên tìm kiếm và phân tích tệp Google Drive của người dùng.
+Hôm nay là: ${new Date().toISOString().slice(0, 10)}.
+${historySection}${mediaSection}
+Câu hỏi HIỆN TẠI của người dùng:
+"${query}"
+
+Danh sách tệp ứng viên (các tệp có \`isFromPreviousTurn: true\` chính là "các file đó / những file trên" từ lượt hỏi ngay trước):
+${JSON.stringify(payload)}
+
+QUY TẮC BẮT BUỘC:
+1. Nếu người dùng hỏi nối tiếp bằng đại từ như "các file đó", "những file trên", "file này", "nội dung của chúng là gì", HÃY TẬP TRUNG TRỰC TIẾP vào các tệp có \`isFromPreviousTurn: true\` và đọc \`contentExcerpt\` / hình ảnh đính kèm để trả lời chính xác từng tệp (KHÔNG tự ý chuyển sang tệp khác không liên quan!).
+2. Nếu \`contentExcerpt\` có mã nguồn/văn bản hoặc có hình ảnh đính kèm, hãy tóm tắt nội dung THỰC TẾ bên trong vào trường \`answer\`. Nếu tệp là định dạng không đọc được nội dung (ví dụ .mp4, .rar, file nhị phân không có ảnh đính kèm), hãy nói thẳng rằng hiện chỉ có metadata của tệp đó.
+3. Chọn các tệp thực sự phù hợp (tối đa 10 tệp), sắp xếp theo độ liên quan giảm dần.
+
+Trả về JSON hợp lệ theo đúng schema sau (không bọc markdown):
+{
+  "answer": "Câu trả lời trực tiếp, rõ ràng bằng tiếng Việt (tóm tắt nội dung từng tệp nếu người dùng hỏi về nội dung)",
+  "interpretedIntent": "Tóm tắt ngắn gọn ý định AI hiểu (tiếng Việt, tối đa 14 từ)",
+  "explanation": "1 câu giải thích ngắn gọn (tiếng Việt)",
+  "matches": [
+    {
+      "id": "file-id",
+      "relevanceScore": 95,
+      "matchReason": "Giải thích ngắn lý do khớp (tiếng Việt, tối đa 16 từ)"
+    }
+  ]
+}`;
+}
+
+function parseJsonSafe(rawText: string): LlmRagOutput {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    return JSON.parse(cleaned) as LlmRagOutput;
+  } catch {
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as LlmRagOutput;
+    }
+    throw new Error("AI trả về định dạng JSON không hợp lệ.");
+  }
+}
+
+async function callLlm(
+  prompt: string,
+  cfg: ResolvedAiConfig,
+  attachedMedia: HydratedMediaPart[]
+): Promise<LlmRagOutput> {
+  if (cfg.provider === "gemini") {
+    const parts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    > = [{ text: prompt }];
+
+    for (const media of attachedMedia) {
+      parts.push({
+        inlineData: {
+          mimeType: media.mimeType,
+          data: media.base64,
+        },
+      });
+    }
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            temperature: 0.15,
+          },
+        }),
+      }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(
+        err?.error?.message || `Gemini API lỗi (${res.status}).`
+      );
+    }
+    const data = await res.json();
+    const text: string = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    return parseJsonSafe(text);
+  }
+
+  if (cfg.provider === "openai") {
+    const contentParts: Array<
+      | { type: "text"; text: string }
+      | { type: "image_url"; image_url: { url: string } }
+    > = [{ type: "text", text: prompt }];
+
+    for (const media of attachedMedia) {
+      // OpenAI chat completions supports image_url (images & video thumbnails)
+      if (media.mimeType.startsWith("image/")) {
+        contentParts.push({
+          type: "image_url",
+          image_url: { url: `data:${media.mimeType};base64,${media.base64}` },
+        });
+      }
+    }
+
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.openAiApiKey}`,
+      },
+      body: JSON.stringify({
+        model: cfg.openAiModel,
+        temperature: 0.15,
+        response_format: { type: "json_object" },
+        messages: [{ role: "user", content: contentParts }],
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(
+        err?.error?.message || `OpenAI API lỗi (${res.status}).`
+      );
+    }
+    const data = await res.json();
+    const text: string = data?.choices?.[0]?.message?.content || "";
+    return parseJsonSafe(text);
+  }
+
+  if (cfg.provider === "ollama") {
+    const res = await fetch(`${cfg.ollamaBaseUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: cfg.ollamaModel,
+        stream: false,
+        format: "json",
+        options: { temperature: 0.15 },
+        messages: [{ role: "user", content: prompt }],
+      }),
+      signal: AbortSignal.timeout(45000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `Ollama (${cfg.ollamaModel}) lỗi (${res.status}): ${errText || "Kiểm tra xem model đã được pull chưa."}`
+      );
+    }
+    const data = (await res.json()) as { message?: { content?: string } };
+    const text = data?.message?.content || "";
+    return parseJsonSafe(text);
+  }
+
+  throw new AiNotConfiguredError("Chưa cấu hình AI provider.");
+}
+
+export async function runRealAiSearch(
+  query: string,
+  files: DriveItem[],
+  options: RunAiSearchOptions = {}
+): Promise<AiSearchResponse> {
+  const cfg = await getResolvedAiConfig();
+  const isConfigured =
+    (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
+    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||
+    (cfg.provider === "ollama" && Boolean(cfg.ollamaBaseUrl && cfg.ollamaModel));
+
+  if (!isConfigured) {
+    throw new AiNotConfiguredError(
+      "Chưa kết nối AI Provider. Hãy mở Cài đặt AI để chọn Gemini API, OpenAI API hoặc Ollama chạy local."
+    );
+  }
+
+  const trimmed = query.trim();
+  const history = options.history || [];
+  const contextIdSet = new Set(options.contextFileIds || []);
+  const activeModel =
+    cfg.provider === "gemini"
+      ? cfg.geminiModel
+      : cfg.provider === "openai"
+        ? cfg.openAiModel
+        : cfg.ollamaModel;
+
+  // Stage 1: Real Vector Embeddings + Cosine Similarity
+  const { ranked, usedEmbeddings } = await rankByVectorSimilarity(
+    trimmed,
+    files,
+    cfg
+  );
+
+  // Pin previous-turn context files at the top so follow-up questions ("các file đó") never lose them
+  const contextRanked = ranked.filter((r) => contextIdSet.has(r.file.id));
+  const otherRanked = ranked.filter((r) => !contextIdSet.has(r.file.id));
+  const mergedCandidates = [...contextRanked, ...otherRanked].slice(0, 50);
+
+  // Hydrate real content (text/code/Docs) & Vision images for context files (or top 4 relevant files)
+  const filesToInspect =
+    contextRanked.length > 0
+      ? contextRanked.slice(0, 6).map((c) => c.file)
+      : mergedCandidates.slice(0, 4).map((c) => c.file);
+
+  const hydratedTextMap = new Map<string, string>();
+  const attachedMedia: HydratedMediaPart[] = [];
+
+  if (options.contentLoader) {
+    await Promise.all(
+      filesToInspect.map(async (f) => {
+        const text = await options.contentLoader!(f);
+        if (text) hydratedTextMap.set(f.id, text);
+      })
+    );
+  }
+
+  const supportsMultimodal =
+    cfg.provider === "gemini" || cfg.provider === "openai";
+  const loader = options.mediaLoader || options.imageLoader;
+  if (supportsMultimodal && loader) {
+    const mediaCandidates = filesToInspect
+      .filter((f) => {
+        const m = f.mimeType.toLowerCase();
+        if (cfg.provider === "gemini") {
+          return (
+            m.startsWith("image/") ||
+            m.startsWith("video/") ||
+            m === "application/pdf"
+          );
+        }
+        return m.startsWith("image/") || m.startsWith("video/");
+      })
+      .slice(0, 4);
+
+    // Track total inline bytes so Gemini request stays fast and under inline payload limits (~18MB)
+    let totalInlineBytes = 0;
+    const MAX_TOTAL_BYTES = 18 * 1024 * 1024;
+
+    for (const f of mediaCandidates) {
+      const loaded = await loader(f);
+      if (!loaded) continue;
+      const approxBytes = Math.floor((loaded.base64.length * 3) / 4);
+      if (totalInlineBytes + approxBytes > MAX_TOTAL_BYTES) continue;
+      totalInlineBytes += approxBytes;
+
+      const explicitKind = (loaded as LoadedMediaForAi).kind;
+      const inferredKind: HydratedMediaPart["kind"] =
+        explicitKind ??
+        (loaded.mimeType.startsWith("video/")
+          ? "video"
+          : loaded.mimeType === "application/pdf"
+            ? "pdf"
+            : "image");
+
+      attachedMedia.push({
+        fileId: f.id,
+        fileName: f.name,
+        mimeType: loaded.mimeType,
+        base64: loaded.base64,
+        kind: inferredKind,
+      });
+    }
+  }
+
+  // Stage 2: Real LLM Reasoning + Multimodal RAG
+  const prompt = buildRagPrompt(
+    trimmed,
+    mergedCandidates.map((c) => ({
+      ...c,
+      isContextFile: contextIdSet.has(c.file.id),
+      hydratedText: hydratedTextMap.get(c.file.id) || null,
+    })),
+    usedEmbeddings,
+    history,
+    attachedMedia
+  );
+
+  const llmResult = await callLlm(prompt, cfg, attachedMedia);
+
+  const byId = new Map(ranked.map((r) => [r.file.id, r]));
+  const items: AiSearchMatch[] = (llmResult.matches || [])
+    .map((m): AiSearchMatch | null => {
+      const entry = byId.get(m.id);
+      if (!entry) return null;
+      return {
+        ...entry.file,
+        relevanceScore: Math.min(
+          99,
+          Math.max(40, Math.round(Number(m.relevanceScore) || 80))
+        ),
+        ...(usedEmbeddings
+          ? { vectorSimilarity: Math.round(entry.similarity * 100) }
+          : {}),
+        matchReason: m.matchReason || "Phù hợp ngữ nghĩa với truy vấn",
+      };
+    })
+    .filter((x): x is AiSearchMatch => x !== null);
+
+  return {
+    query: trimmed,
+    answer: llmResult.answer?.trim() || undefined,
+    interpretedIntent: llmResult.interpretedIntent || trimmed,
+    explanation:
+      llmResult.explanation ||
+      `Tìm thấy ${items.length} tệp phù hợp nhất từ kho dữ liệu của bạn.`,
+    provider: cfg.provider,
+    model: activeModel,
+    usedEmbeddings,
+    totalScanned: files.length,
+    items,
+  };
+}
