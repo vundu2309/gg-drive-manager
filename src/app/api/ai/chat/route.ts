@@ -309,12 +309,36 @@ export async function POST(request: NextRequest) {
                   ? "video"
                   : "all";
 
+            // Infer deterministic sort order (when user contrasts e.g. "mới nhất ... cần cũ nhất", pick the last mentioned sort)
+            const sortSignals: Array<{
+              sort: "oldest" | "newest" | "largest" | "smallest";
+              idx: number;
+            }> = [];
+            const findLastMatch = (re: RegExp) => {
+              let last = -1;
+              for (const m of userQuery.matchAll(re)) {
+                if (typeof m.index === "number") last = m.index;
+              }
+              return last;
+            };
+            const oldestIdx = findLastMatch(/cũ nhất|lâu nhất|sớm nhất|đầu tiên|oldest|earliest/gi);
+            const newestIdx = findLastMatch(/mới nhất|gần đây|vừa tải|vừa thêm|newest|latest|recent/gi);
+            const largestIdx = findLastMatch(/nặng nhất|lớn nhất|to nhất|largest|biggest/gi);
+            const smallestIdx = findLastMatch(/nhẹ nhất|nhỏ nhất|bé nhất|smallest|lightest/gi);
+            if (oldestIdx >= 0) sortSignals.push({ sort: "oldest", idx: oldestIdx });
+            if (newestIdx >= 0) sortSignals.push({ sort: "newest", idx: newestIdx });
+            if (largestIdx >= 0) sortSignals.push({ sort: "largest", idx: largestIdx });
+            if (smallestIdx >= 0) sortSignals.push({ sort: "smallest", idx: smallestIdx });
+            sortSignals.sort((a, b) => b.idx - a.idx);
+            const inferredSort: "relevance" | "oldest" | "newest" | "largest" | "smallest" =
+              sortSignals[0]?.sort ?? "relevance";
+
             const searchRes = await searchDriveForAgent({
               query: effectiveQuery,
               files: allFiles,
               userEmail,
               fileType: inferredType,
-              sortBy: "relevance",
+              sortBy: inferredSort,
               limit: 8,
             });
             // On-the-fly visual verification for top uncaptioned image/video candidates using Ollama Vision (qwen2.5vl:7b)
@@ -362,11 +386,21 @@ export async function POST(request: NextRequest) {
                 : "Khớp ngữ nghĩa",
             }));
             if (enrichedItems.length > 0) {
+              const sortNote =
+                inferredSort === "oldest"
+                  ? "sắp xếp từ CŨ NHẤT đến mới nhất"
+                  : inferredSort === "newest"
+                    ? "sắp xếp từ MỚI NHẤT đến cũ nhất"
+                    : inferredSort === "largest"
+                      ? "sắp xếp từ NẶNG NHẤT đến nhẹ nhất"
+                      : inferredSort === "smallest"
+                        ? "sắp xếp từ NHẸ NHẤT đến nặng nhất"
+                        : "sắp xếp theo độ liên quan";
               const lines = enrichedItems.map(
                 (f, i) =>
-                  `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, độ khớp: ${f.similarity ?? 0}%)${f.cachedExcerpt && !f.cachedExcerpt.startsWith("[Voyage Multimodal") ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 500)}` : ""}`
+                  `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, ngày: ${f.modifiedTime.slice(0, 10)}, độ khớp: ${f.similarity ?? 0}%)${f.cachedExcerpt && !f.cachedExcerpt.startsWith("[Voyage Multimodal") ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 500)}` : ""}`
               );
-              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm liên quan từ Google Drive (tổng ${allFiles.length} tệp)]\n${lines.join("\n")}`;
+              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp, ${sortNote})]\n${lines.join("\n")}`;
             }
           }
         } catch {
