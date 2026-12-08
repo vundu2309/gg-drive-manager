@@ -215,11 +215,33 @@ export const supabaseStore = {
       .from("drive_file_embeddings")
       .select("file_id, modified_time")
       .eq("user_email", normalizeEmail(email))
-      .eq("embed_model", embedModel);
+      .eq("embed_model", embedModel)
+      .not("embedding", "is", null);
 
     if (error || !data) return map;
     for (const row of data) {
       map.set(String(row.file_id), String(row.modified_time));
+    }
+    return map;
+  },
+
+  async getExistingExcerptsMap(email: string): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const db = getSupabaseAdmin();
+    if (!db || !email) return map;
+
+    const { data, error } = await db
+      .from("drive_file_embeddings")
+      .select("file_id, content_excerpt")
+      .eq("user_email", normalizeEmail(email))
+      .not("content_excerpt", "is", null)
+      .neq("content_excerpt", "");
+
+    if (error || !data) return map;
+    for (const row of data) {
+      if (row.content_excerpt && !map.has(String(row.file_id))) {
+        map.set(String(row.file_id), String(row.content_excerpt));
+      }
     }
     return map;
   },
@@ -265,8 +287,8 @@ export const supabaseStore = {
     const db = getSupabaseAdmin();
     if (!db || !email || rows.length === 0) return 0;
 
-    // Only persist 768-dim vectors matching extensions.vector(768)
-    const valid = rows.filter((r) => r.embedding.length === 768);
+    // Only persist 1024-dim vectors matching extensions.vector(1024)
+    const valid = rows.filter((r) => r.embedding.length === 1024);
     if (valid.length === 0) return 0;
 
     const normalizedEmail = normalizeEmail(email);
@@ -315,7 +337,7 @@ export const supabaseStore = {
     Array<{ fileId: string; similarity: number; contentExcerpt: string | null }>
   > {
     const db = getSupabaseAdmin();
-    if (!db || !email || queryEmbedding.length !== 768) return [];
+    if (!db || !email || queryEmbedding.length !== 1024) return [];
 
     const { data, error } = await db.rpc("match_drive_files", {
       p_user_email: normalizeEmail(email),

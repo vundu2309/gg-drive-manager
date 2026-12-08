@@ -11,6 +11,10 @@ export interface StoredAiConfig {
   geminiModel?: string;
   openAiApiKey?: string;
   openAiModel?: string;
+  voyageApiKey?: string;
+  voyageEmbedModel?: string;
+  voyageRerankModel?: string;
+  useVoyageRerank?: boolean;
   ollamaBaseUrl?: string;
   ollamaModel?: string;
   ollamaEmbedModel?: string;
@@ -22,6 +26,10 @@ export interface ResolvedAiConfig {
   geminiModel: string;
   openAiApiKey: string;
   openAiModel: string;
+  voyageApiKey: string;
+  voyageEmbedModel: string;
+  voyageRerankModel: string;
+  useVoyageRerank: boolean;
   ollamaBaseUrl: string;
   ollamaModel: string;
   ollamaEmbedModel: string;
@@ -74,6 +82,22 @@ export async function saveAiConfigCookie(
       patch.openAiModel !== undefined
         ? patch.openAiModel
         : current?.openAiModel,
+    voyageApiKey:
+      patch.voyageApiKey !== undefined
+        ? patch.voyageApiKey
+        : current?.voyageApiKey,
+    voyageEmbedModel:
+      patch.voyageEmbedModel !== undefined
+        ? patch.voyageEmbedModel
+        : current?.voyageEmbedModel,
+    voyageRerankModel:
+      patch.voyageRerankModel !== undefined
+        ? patch.voyageRerankModel
+        : current?.voyageRerankModel,
+    useVoyageRerank:
+      patch.useVoyageRerank !== undefined
+        ? patch.useVoyageRerank
+        : current?.useVoyageRerank,
     ollamaBaseUrl:
       patch.ollamaBaseUrl !== undefined
         ? patch.ollamaBaseUrl
@@ -128,6 +152,23 @@ export async function getResolvedAiConfig(
     process.env.OPENAI_API_KEY ||
     ""
   ).trim();
+  const voyageApiKey = (
+    stored?.voyageApiKey ||
+    process.env.VOYAGE_API_KEY ||
+    ""
+  ).trim();
+  const voyageEmbedModel = (
+    stored?.voyageEmbedModel ||
+    process.env.VOYAGE_EMBED_MODEL ||
+    "voyage-4-lite"
+  ).trim();
+  const voyageRerankModel = (
+    stored?.voyageRerankModel ||
+    process.env.VOYAGE_RERANK_MODEL ||
+    "rerank-2.5-lite"
+  ).trim();
+  const useVoyageRerank =
+    stored?.useVoyageRerank !== undefined ? Boolean(stored.useVoyageRerank) : true;
   const ollamaBaseUrl = (
     stored?.ollamaBaseUrl ||
     process.env.OLLAMA_BASE_URL ||
@@ -162,6 +203,10 @@ export async function getResolvedAiConfig(
     geminiModel,
     openAiApiKey,
     openAiModel,
+    voyageApiKey,
+    voyageEmbedModel,
+    voyageRerankModel,
+    useVoyageRerank,
     ollamaBaseUrl,
     ollamaModel,
     ollamaEmbedModel,
@@ -191,8 +236,12 @@ export async function getPublicAiConfig(
     configured,
     hasGeminiKey: Boolean(cfg.geminiApiKey),
     hasOpenAiKey: Boolean(cfg.openAiApiKey),
+    hasVoyageKey: Boolean(cfg.voyageApiKey),
     geminiModel: cfg.geminiModel,
     openAiModel: cfg.openAiModel,
+    voyageEmbedModel: cfg.voyageEmbedModel,
+    voyageRerankModel: cfg.voyageRerankModel,
+    useVoyageRerank: cfg.useVoyageRerank,
     ollamaBaseUrl: cfg.ollamaBaseUrl,
     ollamaModel: cfg.ollamaModel,
     ollamaEmbedModel: cfg.ollamaEmbedModel,

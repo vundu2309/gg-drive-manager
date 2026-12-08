@@ -20,6 +20,10 @@ export async function POST(request: NextRequest) {
       geminiModel?: string;
       openAiApiKey?: string;
       openAiModel?: string;
+      voyageApiKey?: string;
+      voyageEmbedModel?: string;
+      voyageRerankModel?: string;
+      useVoyageRerank?: boolean;
       ollamaBaseUrl?: string;
       ollamaModel?: string;
       ollamaEmbedModel?: string;
@@ -32,6 +36,18 @@ export async function POST(request: NextRequest) {
         ...(body.geminiModel ? { geminiModel: body.geminiModel.trim() } : {}),
         ...(body.openAiApiKey ? { openAiApiKey: body.openAiApiKey.trim() } : {}),
         ...(body.openAiModel ? { openAiModel: body.openAiModel.trim() } : {}),
+        ...(body.voyageApiKey !== undefined
+          ? { voyageApiKey: body.voyageApiKey.trim() }
+          : {}),
+        ...(body.voyageEmbedModel
+          ? { voyageEmbedModel: body.voyageEmbedModel.trim() }
+          : {}),
+        ...(body.voyageRerankModel
+          ? { voyageRerankModel: body.voyageRerankModel.trim() }
+          : {}),
+        ...(body.useVoyageRerank !== undefined
+          ? { useVoyageRerank: Boolean(body.useVoyageRerank) }
+          : {}),
         ...(body.ollamaBaseUrl
           ? { ollamaBaseUrl: body.ollamaBaseUrl.trim().replace(/\/$/, "") }
           : {}),

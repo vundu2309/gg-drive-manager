@@ -91,6 +91,17 @@ function AiSettingsModalInner({
   const [ollamaEmbedModel, setOllamaEmbedModel] = useState(
     config?.ollamaEmbedModel || "nomic-embed-text"
   );
+  const [voyageApiKey, setVoyageApiKey] = useState("");
+  const [voyageEmbedModel, setVoyageEmbedModel] = useState(
+    config?.voyageEmbedModel || "voyage-4-lite"
+  );
+  const [voyageRerankModel, setVoyageRerankModel] = useState(
+    config?.voyageRerankModel || "rerank-2.5-lite"
+  );
+  const [useVoyageRerank, setUseVoyageRerank] = useState(
+    config?.useVoyageRerank ?? true
+  );
+  const [testingVoyage, setTestingVoyage] = useState(false);
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
 
   const [testing, setTesting] = useState(false);
@@ -150,6 +161,37 @@ function AiSettingsModalInner({
     }
   }
 
+  async function handleTestVoyage() {
+    setTestingVoyage(true);
+    setTestStatus(null);
+    try {
+      const res = await fetch("/api/ai/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: "voyage",
+          voyageApiKey: voyageApiKey || undefined,
+          voyageEmbedModel,
+        }),
+      });
+      const data = await res.json();
+      setTestStatus({
+        ok: Boolean(data.ok),
+        message: data.ok
+          ? data.message || "Kết nối Voyage AI thành công!"
+          : data.error || "Không thể kết nối Voyage AI.",
+        latencyMs: data.latencyMs,
+      });
+    } catch {
+      setTestStatus({
+        ok: false,
+        message: "Lỗi mạng khi kiểm tra kết nối Voyage AI.",
+      });
+    } finally {
+      setTestingVoyage(false);
+    }
+  }
+
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -163,6 +205,10 @@ function AiSettingsModalInner({
           geminiModel,
           openAiApiKey: openAiApiKey || undefined,
           openAiModel,
+          ...(voyageApiKey ? { voyageApiKey } : {}),
+          voyageEmbedModel,
+          voyageRerankModel,
+          useVoyageRerank,
           ollamaBaseUrl,
           ollamaModel,
           ollamaEmbedModel,
@@ -184,7 +230,7 @@ function AiSettingsModalInner({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-[2px]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="animate-modal-enter w-full max-w-xl overflow-hidden rounded-2xl border border-[#E7E6E2] bg-white shadow-2xl">
+      <div className="animate-modal-enter max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E7E6E2] bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#E7E6E2] px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -439,6 +485,99 @@ function AiSettingsModalInner({
               </p>
             </div>
           )}
+
+          {/* Voyage AI Dedicated Embedding & Rerank Section */}
+          <div className="space-y-3 rounded-xl border border-indigo-200/70 bg-indigo-50/35 p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[13px] font-semibold text-[#18181B]">
+                    Voyage AI (Embedding 1024-dim + Rerank)
+                  </span>
+                  {config?.hasVoyageKey && (
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700">
+                      Đang hoạt động
+                    </span>
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11.5px] text-[#52525B]">
+                  Ưu tiên dùng Voyage AI cho tìm kiếm vector & xếp hạng lại kết quả (Rerank), kết hợp với Chat LLM ở trên.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleTestVoyage}
+                disabled={testingVoyage}
+                className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+              >
+                {testingVoyage && <Loader2 className="h-3 w-3 animate-spin" />}
+                Test Voyage
+              </button>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-[#18181B]">
+                Voyage API Key
+              </label>
+              <input
+                type="password"
+                value={voyageApiKey}
+                onChange={(e) => setVoyageApiKey(e.target.value)}
+                placeholder={
+                  config?.hasVoyageKey
+                    ? "•••••••••••••••• (để trống nếu giữ key cũ)"
+                    : "pa-..."
+                }
+                className="w-full rounded-xl border border-[#E7E6E2] bg-white px-3 py-2 font-mono text-[13px] text-[#18181B] focus:border-[#2563EB] focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#18181B]">
+                  Embedding Model
+                </label>
+                <select
+                  value={voyageEmbedModel}
+                  onChange={(e) => setVoyageEmbedModel(e.target.value)}
+                  className="w-full rounded-xl border border-[#E7E6E2] bg-white px-3 py-2 text-[12.5px] text-[#18181B] focus:border-[#2563EB] focus:outline-none"
+                >
+                  <option value="voyage-4-lite">voyage-4-lite (Nhanh, tiết kiệm)</option>
+                  <option value="voyage-4">voyage-4 (Cân bằng)</option>
+                  <option value="voyage-4-large">voyage-4-large (Chính xác nhất)</option>
+                  <option value="voyage-3.5">voyage-3.5</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#18181B]">
+                  Rerank Model
+                </label>
+                <select
+                  value={voyageRerankModel}
+                  onChange={(e) => setVoyageRerankModel(e.target.value)}
+                  disabled={!useVoyageRerank}
+                  className="w-full rounded-xl border border-[#E7E6E2] bg-white px-3 py-2 text-[12.5px] text-[#18181B] focus:border-[#2563EB] focus:outline-none disabled:opacity-50"
+                >
+                  <option value="rerank-2.5-lite">rerank-2.5-lite (Nhanh)</option>
+                  <option value="rerank-2.5">rerank-2.5 (Độ chính xác cao)</option>
+                  <option value="rerank-3-lite">rerank-3-lite</option>
+                  <option value="rerank-3">rerank-3</option>
+                </select>
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[#3F3F46]">
+              <input
+                type="checkbox"
+                checked={useVoyageRerank}
+                onChange={(e) => setUseVoyageRerank(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-zinc-300 accent-[#2563EB]"
+              />
+              <span>
+                Bật Voyage Rerank (lọc & xếp hạng lại kết quả tìm kiếm bằng cross-encoder)
+              </span>
+            </label>
+          </div>
 
           {/* Test Result Banner */}
           {testStatus && (

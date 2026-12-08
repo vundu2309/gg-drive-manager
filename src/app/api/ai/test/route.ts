@@ -6,11 +6,13 @@ import type { AiProviderId } from "@/types/drive";
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as {
-      provider?: AiProviderId;
+      provider?: AiProviderId | "voyage";
       geminiApiKey?: string;
       geminiModel?: string;
       openAiApiKey?: string;
       openAiModel?: string;
+      voyageApiKey?: string;
+      voyageEmbedModel?: string;
       ollamaBaseUrl?: string;
       ollamaModel?: string;
     };
@@ -19,6 +21,53 @@ export async function POST(request: NextRequest) {
     const saved = await getResolvedAiConfig(session?.user?.email);
     const provider = body.provider || saved.provider;
     const started = Date.now();
+
+    if (provider === "voyage") {
+      const apiKey = (body.voyageApiKey || saved.voyageApiKey).trim();
+      const model = (body.voyageEmbedModel || saved.voyageEmbedModel).trim();
+      if (!apiKey) {
+        return NextResponse.json(
+          { ok: false, error: "Chưa nhập Voyage AI API Key." },
+          { status: 400 }
+        );
+      }
+
+      const res = await fetch("https://api.voyageai.com/v1/embeddings", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          input: ["DriveFlow Voyage AI connectivity test"],
+          input_type: "query",
+          output_dimension: 1024,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              errData?.detail ||
+              errData?.error?.message ||
+              `Voyage AI lỗi (${res.status}). Kiểm tra lại Voyage API Key hoặc tên model.`,
+          },
+          { status: 400 }
+        );
+      }
+
+      return NextResponse.json({
+        ok: true,
+        provider: "voyage",
+        model,
+        latencyMs: Date.now() - started,
+        message: `Kết nối Voyage AI (${model}, 1024-dim) thành công!`,
+      });
+    }
 
     if (provider === "gemini") {
       const apiKey = (body.geminiApiKey || saved.geminiApiKey).trim();

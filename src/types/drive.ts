@@ -10,8 +10,12 @@ export interface AiConfigPublic {
   configured: boolean;
   hasGeminiKey: boolean;
   hasOpenAiKey: boolean;
+  hasVoyageKey?: boolean;
   geminiModel: string;
   openAiModel: string;
+  voyageEmbedModel?: string;
+  voyageRerankModel?: string;
+  useVoyageRerank?: boolean;
   ollamaBaseUrl: string;
   ollamaModel: string;
   ollamaEmbedModel: string;

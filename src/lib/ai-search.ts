@@ -6,11 +6,12 @@ import type {
   DriveItem,
 } from "@/types/drive";
 
-const EMBED_DIMENSIONS = 768;
+const EMBED_DIMENSIONS = 1024;
 
 function getEmbedModelKey(cfg: ResolvedAiConfig): string {
-  if (cfg.provider === "gemini") return "gemini-embedding-001:768:v2";
-  if (cfg.provider === "openai") return "text-embedding-3-small:768:v2";
+  if (cfg.voyageApiKey) return `voyage:${cfg.voyageEmbedModel}:${EMBED_DIMENSIONS}`;
+  if (cfg.provider === "gemini") return `gemini-embedding-001:${EMBED_DIMENSIONS}`;
+  if (cfg.provider === "openai") return `text-embedding-3-small:${EMBED_DIMENSIONS}`;
   return `ollama:${cfg.ollamaEmbedModel}`;
 }
 
@@ -157,14 +158,44 @@ async function computeEmbeddings(
 ): Promise<number[][] | null> {
   if (texts.length === 0) return [];
 
-  // Chunk into safe batch sizes (Gemini batchEmbedContents max is 100)
-  const CHUNK_SIZE = cfg.provider === "gemini" ? 80 : 100;
+  // Chunk into safe batch sizes (Voyage max 128, Gemini batchEmbedContents max 100)
+  const CHUNK_SIZE = cfg.voyageApiKey ? 96 : cfg.provider === "gemini" ? 80 : 100;
   const chunks: string[][] = [];
   for (let i = 0; i < texts.length; i += CHUNK_SIZE) {
     chunks.push(texts.slice(i, i + CHUNK_SIZE));
   }
 
   try {
+    // Prefer Voyage AI Embeddings whenever VOYAGE_API_KEY is configured
+    if (cfg.voyageApiKey) {
+      const allVectors: number[][] = [];
+      const inputType = taskType === "RETRIEVAL_QUERY" ? "query" : "document";
+      for (const chunk of chunks) {
+        const res = await fetch("https://api.voyageai.com/v1/embeddings", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.voyageApiKey}`,
+          },
+          body: JSON.stringify({
+            model: cfg.voyageEmbedModel || "voyage-4-lite",
+            input: chunk,
+            input_type: inputType,
+            output_dimension: EMBED_DIMENSIONS,
+          }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as {
+          data?: Array<{ index: number; embedding: number[] }>;
+        };
+        const sorted = (data.data || []).sort((a, b) => a.index - b.index);
+        const vectors = sorted.map((d) => d.embedding);
+        if (vectors.length !== chunk.length) return null;
+        allVectors.push(...vectors);
+      }
+      return allVectors;
+    }
+
     if (cfg.provider === "gemini") {
       const model = "gemini-embedding-001";
       const allVectors: number[][] = [];
@@ -423,6 +454,7 @@ export async function syncDriveEmbeddingsIndex(
 }> {
   const cfg = await getResolvedAiConfig(userEmail);
   const isConfigured =
+    Boolean(cfg.voyageApiKey) ||
     (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
     (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||
     (cfg.provider === "ollama" &&
@@ -430,15 +462,15 @@ export async function syncDriveEmbeddingsIndex(
 
   if (!isConfigured) {
     throw new AiNotConfiguredError(
-      "Chưa cấu hình AI Provider để đồng bộ Vector Index."
+      "Chưa cấu hình Voyage AI hoặc AI Provider để đồng bộ Vector Index."
     );
   }
 
   const embedModelKey = getEmbedModelKey(cfg);
-  const indexedMap = await supabaseStore.getIndexedFileTimestamps(
-    userEmail,
-    embedModelKey
-  );
+  const [indexedMap, existingExcerpts] = await Promise.all([
+    supabaseStore.getIndexedFileTimestamps(userEmail, embedModelKey),
+    supabaseStore.getExistingExcerptsMap(userEmail),
+  ]);
 
   const missingFiles: DriveItem[] = [];
   const missingTexts: string[] = [];
@@ -452,7 +484,11 @@ export async function syncDriveEmbeddingsIndex(
       ) < 2000;
     if (!isUpToDate) {
       missingFiles.push(file);
-      missingTexts.push(buildFileDocumentText(file));
+      const preservedExcerpt = existingExcerpts.get(file.id);
+      const baseText = buildFileDocumentText(file);
+      missingTexts.push(
+        preservedExcerpt ? `${baseText}\n${preservedExcerpt}` : baseText
+      );
     }
   }
 
@@ -471,6 +507,7 @@ export async function syncDriveEmbeddingsIndex(
           size: file.size,
           starred: file.starred,
           trashed: file.trashed,
+          contentExcerpt: existingExcerpts.get(file.id) ?? undefined,
           embedding: vectors[i],
         }))
       );
@@ -767,6 +804,62 @@ export async function searchDriveForAgent(params: {
         .map((s) => ({ file: s.file, similarity: s.combined }));
     } else {
       filtered = scored.map((s) => ({ file: s.file, similarity: s.combined }));
+    }
+
+    // Stage 2 Reranking with Voyage AI Cross-Encoder (rerank-2.5 / rerank-3)
+    if (
+      cfg.voyageApiKey &&
+      cfg.useVoyageRerank &&
+      query.trim() &&
+      filtered.length > 1
+    ) {
+      const rerankPool = filtered.slice(0, 25);
+      const documents = rerankPool.map((entry) => {
+        const excerpt = cachedExcerpts.get(entry.file.id);
+        const base = buildFileDocumentText(entry.file);
+        return excerpt ? `${base}\n${excerpt}` : base;
+      });
+      try {
+        const rerankRes = await fetch("https://api.voyageai.com/v1/rerank", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.voyageApiKey}`,
+          },
+          body: JSON.stringify({
+            model: cfg.voyageRerankModel || "rerank-2.5-lite",
+            query: query.trim(),
+            documents,
+            top_k: Math.min(Math.max(1, Math.min(limit, 50)), documents.length),
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (rerankRes.ok) {
+          const rerankData = (await rerankRes.json()) as {
+            data?: Array<{ index: number; relevance_score: number }>;
+          };
+          if (Array.isArray(rerankData.data) && rerankData.data.length > 0) {
+            const topRel = rerankData.data[0].relevance_score;
+            const reranked = rerankData.data
+              .filter(
+                (r) =>
+                  r.index >= 0 &&
+                  r.index < rerankPool.length &&
+                  (r.relevance_score >= 0.28 ||
+                    (topRel < 0.28 && r.relevance_score >= topRel - 0.08))
+              )
+              .map((r) => ({
+                file: rerankPool[r.index].file,
+                similarity: Math.max(0, Math.min(1, r.relevance_score)),
+              }));
+            if (reranked.length > 0) {
+              filtered = reranked;
+            }
+          }
+        }
+      } catch {
+        // Gracefully fall back to Stage 1 hybrid ranking if rerank times out
+      }
     }
   }
 

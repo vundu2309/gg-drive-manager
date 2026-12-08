@@ -36,6 +36,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -53,6 +57,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -130,6 +138,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -171,6 +183,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -282,6 +298,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -414,6 +434,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -487,6 +511,10 @@ describe("runRealAiSearch", () => {
       geminiModel: "gemini-3.5-flash-lite",
       openAiApiKey: "",
       openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
       ollamaBaseUrl: "http://localhost:11434",
       ollamaModel: "qwen2.5:7b",
       ollamaEmbedModel: "nomic-embed-text",
@@ -551,5 +579,86 @@ describe("runRealAiSearch", () => {
 
     expect(result.items).toHaveLength(1);
     expect(result.items[0].id).toBe("fish-1");
+  });
+
+  it("uses Voyage AI 1024-dim embeddings and Voyage Rerank when voyageApiKey is configured", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-gemini-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      voyageApiKey: "pa-test-voyage-key",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-2.5-lite",
+      useVoyageRerank: true,
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const files = makeFiles(3);
+    files[0].name = "Uo78.mp4";
+    files[0].mimeType = "video/mp4";
+    files[1].name = "aquarium-fish.mp4";
+    files[1].mimeType = "video/mp4";
+    files[2].name = "invoice.pdf";
+    files[2].mimeType = "application/pdf";
+
+    let calledVoyageEmbed = 0;
+    let calledVoyageRerank = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("api.voyageai.com/v1/embeddings")) {
+        calledVoyageEmbed++;
+        const parsed = JSON.parse(String(init?.body || "{}")) as {
+          input?: string[];
+        };
+        const count = parsed.input?.length || 1;
+        if (count === 1) {
+          return new Response(
+            JSON.stringify({ data: [{ index: 0, embedding: [0.9, 0.1] }] }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              { index: 0, embedding: [0.85, 0.15] },
+              { index: 1, embedding: [0.92, 0.08] },
+              { index: 2, embedding: [0.1, 0.9] },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes("api.voyageai.com/v1/rerank")) {
+        calledVoyageRerank++;
+        return new Response(
+          JSON.stringify({
+            data: [
+              { index: 0, relevance_score: 0.92 },
+              { index: 1, relevance_score: 0.12 },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    const res = await searchDriveForAgent({
+      query: "video bể cá",
+      files,
+      fileType: "video",
+      sortBy: "relevance",
+      limit: 5,
+    });
+
+    expect(calledVoyageEmbed).toBe(2);
+    expect(calledVoyageRerank).toBe(1);
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0].name).toBe("aquarium-fish.mp4");
   });
 });
