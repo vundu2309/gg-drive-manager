@@ -32,18 +32,37 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const res = await fetch("https://api.voyageai.com/v1/embeddings", {
+      const isMultimodal = /multimodal/i.test(model);
+      const endpoint = isMultimodal
+        ? "https://api.voyageai.com/v1/multimodalembeddings"
+        : "https://api.voyageai.com/v1/embeddings";
+      const payload = isMultimodal
+        ? {
+            model,
+            input_type: "query",
+            output_dimension: 1024,
+            inputs: [
+              {
+                content: [
+                  { type: "text", text: "DriveFlow Voyage Multimodal test" },
+                ],
+              },
+            ],
+          }
+        : {
+            model,
+            input: ["DriveFlow Voyage AI connectivity test"],
+            input_type: "query",
+            output_dimension: 1024,
+          };
+
+      const res = await fetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
-          model,
-          input: ["DriveFlow Voyage AI connectivity test"],
-          input_type: "query",
-          output_dimension: 1024,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (!res.ok) {

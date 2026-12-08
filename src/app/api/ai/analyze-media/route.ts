@@ -40,6 +40,12 @@ export async function POST(request: NextRequest) {
       batchSize
     );
 
+    if (stats.error) {
+      return NextResponse.json(stats, {
+        status: stats.rateLimited ? 429 : 400,
+      });
+    }
+
     return NextResponse.json(stats);
   } catch (err) {
     if (err instanceof AiNotConfiguredError) {

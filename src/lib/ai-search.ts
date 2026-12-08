@@ -172,21 +172,37 @@ async function computeEmbeddingsDetailed(
   try {
     // Prefer Voyage AI Embeddings whenever VOYAGE_API_KEY is configured
     if (cfg.voyageApiKey) {
+      const model = cfg.voyageEmbedModel || "voyage-multimodal-3.5";
+      const isMultimodal = /multimodal/i.test(model);
+      const endpoint = isMultimodal
+        ? "https://api.voyageai.com/v1/multimodalembeddings"
+        : "https://api.voyageai.com/v1/embeddings";
       const allVectors: number[][] = [];
       const inputType = taskType === "RETRIEVAL_QUERY" ? "query" : "document";
       for (const chunk of chunks) {
-        const res = await fetch("https://api.voyageai.com/v1/embeddings", {
+        const payload = isMultimodal
+          ? {
+              model,
+              input_type: inputType,
+              output_dimension: EMBED_DIMENSIONS,
+              inputs: chunk.map((text) => ({
+                content: [{ type: "text", text }],
+              })),
+            }
+          : {
+              model,
+              input: chunk,
+              input_type: inputType,
+              output_dimension: EMBED_DIMENSIONS,
+            };
+
+        const res = await fetch(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${cfg.voyageApiKey}`,
           },
-          body: JSON.stringify({
-            model: cfg.voyageEmbedModel || "voyage-4-lite",
-            input: chunk,
-            input_type: inputType,
-            output_dimension: EMBED_DIMENSIONS,
-          }),
+          body: JSON.stringify(payload),
         });
         if (!res.ok) {
           const errData = (await res.json().catch(() => ({}))) as {
@@ -714,15 +730,21 @@ export async function analyzeAndIndexMediaBatch(
   analyzedNow: number;
   remaining: number;
   analyzedNames: string[];
+  mode?: "voyage-multimodal" | "llm-caption";
+  rateLimited?: boolean;
+  error?: string;
 }> {
   const cfg = await getResolvedAiConfig(userEmail);
-  const supportsMultimodal =
+  const useVoyageMultimodal = Boolean(
+    cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
+  );
+  const supportsLlmVision =
     (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
     (cfg.provider === "openai" && Boolean(cfg.openAiApiKey));
 
-  if (!supportsMultimodal) {
+  if (!useVoyageMultimodal && !supportsLlmVision) {
     throw new AiNotConfiguredError(
-      "Tính năng quét nội dung Ảnh/Video cần Gemini API hoặc OpenAI API."
+      "Tính năng quét nội dung Ảnh/Video cần Voyage Multimodal (voyage-multimodal-3.5), Gemini API hoặc OpenAI API."
     );
   }
 
@@ -741,6 +763,109 @@ export async function analyzeAndIndexMediaBatch(
   );
   const pending = mediaFiles.filter((f) => !captionedSet.has(f.id));
   const batch = pending.slice(0, Math.max(1, Math.min(batchSize, 6)));
+
+  // Fast, direct visual vector path: Voyage Multimodal 3.5 (embeds images & videos directly without Gemini text captioning!)
+  if (useVoyageMultimodal) {
+    const loadedItems: Array<{ file: DriveItem; media: LoadedMediaForAi }> = [];
+    for (const file of batch) {
+      const media = await mediaLoader(file);
+      if (media && media.base64) {
+        loadedItems.push({ file, media });
+      }
+    }
+
+    if (loadedItems.length === 0) {
+      return {
+        totalMedia: mediaFiles.length,
+        alreadyCaptioned: mediaFiles.length - pending.length,
+        analyzedNow: 0,
+        remaining: Math.max(0, pending.length - batch.length),
+        analyzedNames: [],
+        mode: "voyage-multimodal",
+      };
+    }
+
+    const inputs = loadedItems.map(({ file, media }) => {
+      const dataUri = `data:${media.mimeType};base64,${media.base64}`;
+      const mediaPart = media.mimeType.startsWith("video/")
+        ? { type: "video_base64", video_base64: dataUri }
+        : { type: "image_base64", image_base64: dataUri };
+      return {
+        content: [
+          { type: "text", text: buildFileDocumentText(file) },
+          mediaPart,
+        ],
+      };
+    });
+
+    const res = await fetch("https://api.voyageai.com/v1/multimodalembeddings", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.voyageApiKey}`,
+      },
+      body: JSON.stringify({
+        model: cfg.voyageEmbedModel || "voyage-multimodal-3.5",
+        input_type: "document",
+        output_dimension: EMBED_DIMENSIONS,
+        inputs,
+      }),
+    });
+
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as {
+        detail?: string;
+        error?: { message?: string };
+      };
+      return {
+        totalMedia: mediaFiles.length,
+        alreadyCaptioned: mediaFiles.length - pending.length,
+        analyzedNow: 0,
+        remaining: pending.length,
+        analyzedNames: [],
+        mode: "voyage-multimodal",
+        rateLimited: res.status === 429,
+        error:
+          errData?.detail ||
+          errData?.error?.message ||
+          `Voyage Multimodal lỗi (${res.status})`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      data?: Array<{ index: number; embedding: number[] }>;
+    };
+    const sorted = (data.data || []).sort((a, b) => a.index - b.index);
+    const vectors = sorted.map((d) => d.embedding);
+
+    let upserted = 0;
+    if (vectors.length === loadedItems.length) {
+      upserted = await supabaseStore.upsertDriveEmbeddings(
+        userEmail,
+        embedModelKey,
+        loadedItems.map(({ file, media }, i) => ({
+          fileId: file.id,
+          modifiedTime: file.modifiedTime,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          starred: file.starred,
+          trashed: file.trashed,
+          contentExcerpt: `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`,
+          embedding: vectors[i],
+        }))
+      );
+    }
+
+    return {
+      totalMedia: mediaFiles.length,
+      alreadyCaptioned: mediaFiles.length - pending.length,
+      analyzedNow: upserted,
+      remaining: Math.max(0, pending.length - batch.length),
+      analyzedNames: loadedItems.map((r) => r.file.name),
+      mode: "voyage-multimodal",
+    };
+  }
 
   const captionedRows: Array<{ file: DriveItem; caption: string }> = [];
 
@@ -784,6 +909,7 @@ export async function analyzeAndIndexMediaBatch(
     analyzedNow: captionedRows.length,
     remaining: Math.max(0, pending.length - batch.length),
     analyzedNames: captionedRows.map((r) => r.file.name),
+    mode: "llm-caption",
   };
 }
 

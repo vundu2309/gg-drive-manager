@@ -398,12 +398,12 @@ export function AiAssistantPanel({
 
     setAnalyzingMedia(true);
     stopAnalyzeRef.current = false;
-    setSyncProgress(5);
-    setSyncNotice("Đang khởi động Gemini quét nội dung Ảnh & Video...");
+    setSyncProgress(0);
+    setSyncNotice("Đang khởi động quét vector hình ảnh & video...");
 
     try {
       let loops = 0;
-      while (!stopAnalyzeRef.current && loops < 25) {
+      while (!stopAnalyzeRef.current && loops < 40) {
         loops++;
         const res = await fetch("/api/ai/analyze-media", {
           method: "POST",
@@ -411,29 +411,50 @@ export function AiAssistantPanel({
           body: JSON.stringify({ batchSize: 4 }),
         });
         const data = await res.json();
+
+        if (res.status === 429 || data.rateLimited) {
+          const doneSoFar = Number(data.alreadyCaptioned || 0);
+          const total = Number(data.totalMedia || 0);
+          if (total > 0) {
+            setSyncProgress(Math.min(100, Math.round((doneSoFar / total) * 100)));
+          }
+          for (let sec = 21; sec > 0 && !stopAnalyzeRef.current; sec--) {
+            setSyncNotice(
+              `Quét Media (${doneSoFar}/${total}) · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
+            );
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+          continue;
+        }
+
         if (!res.ok) {
-          setSyncProgress(null);
           setSyncNotice(data.error || "Không thể quét nội dung Ảnh/Video.");
           break;
         }
 
-        const doneCount = data.alreadyCaptioned + data.analyzedNow;
+        const doneCount =
+          Number(data.alreadyCaptioned || 0) + Number(data.analyzedNow || 0);
+        const totalMedia = Number(data.totalMedia || 0);
         const pct =
-          data.totalMedia > 0
-            ? Math.min(100, Math.round((doneCount / data.totalMedia) * 100))
+          totalMedia > 0
+            ? Math.min(100, Math.round((doneCount / totalMedia) * 100))
             : 100;
         setSyncProgress(pct);
+        const engineLabel =
+          data.mode === "voyage-multimodal"
+            ? "Voyage Multimodal 3.5"
+            : "AI Vision/Video";
 
         if (data.remaining === 0 || data.analyzedNow === 0) {
           setSyncProgress(100);
           setSyncNotice(
-            `Hoàn tất: AI đã hiểu nội dung ${doneCount}/${data.totalMedia} ảnh & video (đã lưu vào pgvector).`
+            `Hoàn tất (${engineLabel}): đã lập chỉ mục hình ảnh ${doneCount}/${totalMedia} ảnh & video vào pgvector.`
           );
           break;
         }
 
         setSyncNotice(
-          `Đang quét AI Vision/Video: ${doneCount}/${data.totalMedia} (còn ${data.remaining})...`
+          `Đang quét ${engineLabel}: ${doneCount}/${totalMedia} (còn ${data.remaining})...`
         );
       }
       if (stopAnalyzeRef.current) {

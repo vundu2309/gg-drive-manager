@@ -160,7 +160,7 @@ export async function getResolvedAiConfig(
   const voyageEmbedModel = (
     stored?.voyageEmbedModel ||
     process.env.VOYAGE_EMBED_MODEL ||
-    "voyage-4-lite"
+    "voyage-multimodal-3.5"
   ).trim();
   const voyageRerankModel = (
     stored?.voyageRerankModel ||

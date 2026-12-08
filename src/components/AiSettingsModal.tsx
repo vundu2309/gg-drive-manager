@@ -93,7 +93,7 @@ function AiSettingsModalInner({
   );
   const [voyageApiKey, setVoyageApiKey] = useState("");
   const [voyageEmbedModel, setVoyageEmbedModel] = useState(
-    config?.voyageEmbedModel || "voyage-4-lite"
+    config?.voyageEmbedModel || "voyage-multimodal-3.5"
   );
   const [voyageRerankModel, setVoyageRerankModel] = useState(
     config?.voyageRerankModel || "rerank-2.5-lite"
@@ -542,6 +542,9 @@ function AiSettingsModalInner({
                   onChange={(e) => setVoyageEmbedModel(e.target.value)}
                   className="w-full rounded-xl border border-[#E7E6E2] bg-white px-3 py-2 text-[12.5px] text-[#18181B] focus:border-[#2563EB] focus:outline-none"
                 >
+                  <option value="voyage-multimodal-3.5">
+                    voyage-multimodal-3.5 (Ảnh/Video + Văn bản)
+                  </option>
                   <option value="voyage-4-lite">voyage-4-lite (Nhanh, tiết kiệm)</option>
                   <option value="voyage-4">voyage-4 (Cân bằng)</option>
                   <option value="voyage-4-large">voyage-4-large (Chính xác nhất)</option>
