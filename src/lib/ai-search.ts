@@ -729,7 +729,10 @@ async function captionMediaWithAi(
     ) {
       const res = await fetch(`${cfg.ollamaBaseUrl}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "ngrok-skip-browser-warning": "true",
+        },
         body: JSON.stringify({
           model: cfg.ollamaModel,
           stream: false,

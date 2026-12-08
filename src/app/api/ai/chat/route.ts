@@ -24,6 +24,37 @@ import type { AiSearchMatch, DriveItem } from "@/types/drive";
 
 export const maxDuration = 60;
 
+const ollamaToolSupportCache = new Map<string, boolean>();
+
+async function checkOllamaSupportsTools(
+  baseUrl: string,
+  modelName: string
+): Promise<boolean> {
+  const cacheKey = `${baseUrl}::${modelName}`;
+  if (ollamaToolSupportCache.has(cacheKey)) {
+    return ollamaToolSupportCache.get(cacheKey)!;
+  }
+  try {
+    const res = await fetch(`${baseUrl}/api/show`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "ngrok-skip-browser-warning": "true",
+      },
+      body: JSON.stringify({ name: modelName }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { capabilities?: string[] };
+    const supports =
+      Array.isArray(data.capabilities) && data.capabilities.includes("tools");
+    ollamaToolSupportCache.set(cacheKey, supports);
+    return supports;
+  } catch {
+    return false;
+  }
+}
+
 function extractLastUserText(messages: UIMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i];
@@ -158,10 +189,16 @@ export async function POST(request: NextRequest) {
       const ollama = createOpenAI({
         baseURL: `${cfg.ollamaBaseUrl}/v1`,
         apiKey: "ollama",
+        headers: { "ngrok-skip-browser-warning": "true" },
       });
       model = ollama.chat(cfg.ollamaModel);
       activeModelName = cfg.ollamaModel;
     }
+
+    const supportsToolCalling =
+      cfg.provider !== "ollama"
+        ? true
+        : await checkOllamaSupportsTools(cfg.ollamaBaseUrl, cfg.ollamaModel);
 
     // Lazily cached Drive file list for this single agent request
     let cachedDriveFiles: DriveItem[] | null = null;
@@ -185,6 +222,78 @@ export async function POST(request: NextRequest) {
       sanitizeMessagesForModel(uiMessages)
     );
 
+    // For Ollama vision/chat models without native tool calling (e.g. qwen2.5vl:7b),
+    // automatically retrieve Drive context / inspect mentioned files server-side and inject into system prompt!
+    let preFetchedContextBlock = "";
+    if (!supportsToolCalling) {
+      const userQuery = extractLastUserText(uiMessages);
+      const isGreeting =
+        /^(hi|hello|hey|chào|xin chào|chao|chao xin|alo|test)\b[\s!?.]*$/i.test(
+          userQuery.trim()
+        );
+      if (userQuery && !isGreeting) {
+        try {
+          const allFiles = await getDriveFiles(false);
+          const lowerQ = userQuery.toLowerCase();
+          // Check if user explicitly named a file (e.g., Uo9ALT-l.mp4)
+          const mentionedFile = allFiles.find(
+            (f) => !f.isFolder && f.name.length >= 4 && lowerQ.includes(f.name.toLowerCase())
+          );
+
+          if (mentionedFile) {
+            hadInspectTool = true;
+            const inspected = await inspectSingleFileForAgent({
+              file: mentionedFile,
+              userEmail,
+              question: userQuery,
+              contentLoader: (item) => driveService.readFileContentForAi(item),
+              mediaLoader: (item) =>
+                driveService.readMediaForAi(item, {
+                  preferVideoThumbnail: true,
+                }),
+            });
+            lastTotalScanned = allFiles.length;
+            lastToolMatches = [
+              {
+                ...mentionedFile,
+                relevanceScore: 98,
+                matchReason: inspected.content.slice(0, 120),
+              },
+            ];
+            preFetchedContextBlock = `\n\n[Dữ liệu tệp đã kiểm tra trực tiếp cho câu hỏi này]\n- Tên tệp: ${mentionedFile.name} (${mentionedFile.mimeType}, ${(mentionedFile.size / (1024 * 1024)).toFixed(2)} MB)\n- Nội dung phân tích (${inspected.source}): ${inspected.content}`;
+          } else {
+            const searchRes = await searchDriveForAgent({
+              query: userQuery,
+              files: allFiles,
+              userEmail,
+              fileType: "all",
+              sortBy: "relevance",
+              limit: 8,
+            });
+            lastTotalScanned = searchRes.totalScanned;
+            lastUsedEmbeddings = searchRes.usedEmbeddings;
+            lastUsedPgVector = searchRes.usedPgVector;
+            lastToolMatches = searchRes.items.map((item) => ({
+              ...item,
+              relevanceScore: item.similarity ?? 80,
+              matchReason: item.cachedExcerpt
+                ? item.cachedExcerpt.slice(0, 120)
+                : "Khớp ngữ nghĩa",
+            }));
+            if (searchRes.items.length > 0) {
+              const lines = searchRes.items.map(
+                (f, i) =>
+                  `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB)${f.cachedExcerpt ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 200)}` : ""}`
+              );
+              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm liên quan từ Google Drive (tổng ${allFiles.length} tệp)]\n${lines.join("\n")}`;
+            }
+          }
+        } catch {
+          // Proceed with conversational answer even if pre-fetch fails
+        }
+      }
+    }
+
     const providerOptions =
       cfg.provider === "gemini" && /gemini-(3|2\.5)/i.test(cfg.geminiModel)
         ? {
@@ -203,7 +312,8 @@ export async function POST(request: NextRequest) {
         delayInMs: 12,
         chunking: "word",
       }),
-      system: `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
+      system: supportsToolCalling
+        ? `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 
 Nguyên tắc làm việc:
@@ -214,10 +324,15 @@ Nguyên tắc làm việc:
    - \`get_drive_stats\`: thống kê tổng số tệp, dung lượng và phân bổ loại tệp.
    - \`analyze_media_batch\`: quét & lập chỉ mục mô tả nội dung cho hàng loạt ảnh/video mới vào pgvector khi người dùng yêu cầu.
 3. Khi người dùng nói "thử lại đi / tôi vừa thêm", hãy gọi lại \`search_drive_files\` với \`sortBy: "newest"\` theo đúng chủ đề lượt ngay trước, và nếu là video/ảnh mới upload có tên dạng mã, hãy gọi \`inspect_file_content\` để xem trực tiếp nội dung bên trong!
-4. TUYỆT ĐỐI KHÔNG tự bịa tên tệp hoặc lấy nhầm tệp từ chủ đề cũ không liên quan.`,
+4. TUYỆT ĐỐI KHÔNG tự bịa tên tệp hoặc lấy nhầm tệp từ chủ đề cũ không liên quan.`
+        : `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
+Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
+Trả lời tự nhiên, ngắn gọn, chính xác bằng tiếng Việt dựa trên dữ liệu tệp được cung cấp dưới đây (KHÔNG bịa tên tệp).${preFetchedContextBlock}`,
       messages: modelMessages,
-      stopWhen: isStepCount(6),
-      tools: {
+      ...(supportsToolCalling
+        ? {
+            stopWhen: isStepCount(6),
+            tools: {
         search_drive_files: tool({
           description:
             "Tìm kiếm và lọc tệp trên Google Drive bằng pgvector + lọc loại tệp, sắp xếp và số lượng chính xác.",
@@ -408,7 +523,9 @@ Nguyên tắc làm việc:
             );
           },
         }),
-      },
+            },
+          }
+        : {}),
       onFinish: async ({ text, reasoningText, steps }) => {
         if (userEmail && supabaseStore.isConfigured()) {
           const userQuery = extractLastUserText(uiMessages);
@@ -459,7 +576,13 @@ Nguyên tắc làm việc:
     });
 
     return createUIMessageStreamResponse({
-      stream: result.toUIMessageStream({ sendReasoning: true }),
+      stream: result.toUIMessageStream({
+        sendReasoning: true,
+        onError: (err) =>
+          err instanceof Error
+            ? err.message
+            : "Trợ lý AI gặp lỗi khi phản hồi.",
+      }),
       headers: {
         "Cache-Control": "no-cache, no-transform",
         "X-Accel-Buffering": "no",
