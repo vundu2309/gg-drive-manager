@@ -110,12 +110,32 @@ function historyToUiMessages(turns: AiChatTurn[]): UIMessage[] {
       role: "user",
       parts: [{ type: "text", text: t.query }],
     });
-    if (t.response?.answer) {
-      list.push({
-        id: `${t.id}-a`,
-        role: "assistant",
-        parts: [{ type: "text", text: t.response.answer }],
-      });
+    if (t.response) {
+      const assistantParts: UIMessage["parts"] = [];
+      if (t.response.items && t.response.items.length > 0) {
+        assistantParts.push({
+          type: "tool-search_drive_files",
+          toolCallId: `${t.id}-tool`,
+          state: "output-available",
+          input: { query: t.query },
+          output: {
+            totalScanned: t.response.totalScanned,
+            usedPgVector: t.response.usedPgVector,
+            count: t.response.items.length,
+            files: t.response.items,
+          },
+        } as unknown as UIMessage["parts"][number]);
+      }
+      if (t.response.answer) {
+        assistantParts.push({ type: "text", text: t.response.answer });
+      }
+      if (assistantParts.length > 0) {
+        list.push({
+          id: `${t.id}-a`,
+          role: "assistant",
+          parts: assistantParts,
+        });
+      }
     }
   }
   return list;
