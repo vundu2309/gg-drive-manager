@@ -648,14 +648,26 @@ export async function syncDriveEmbeddingsIndex(
 async function captionMediaWithAi(
   item: DriveItem,
   media: LoadedMediaForAi,
-  cfg: ResolvedAiConfig
+  cfg: ResolvedAiConfig,
+  options?: { detailed?: boolean; question?: string }
 ): Promise<string | null> {
-  const kindPrompt =
-    media.kind === "video"
+  const isDetailed = Boolean(options?.detailed);
+  const kindPrompt = isDetailed
+    ? media.kind === "video"
+      ? "Hãy xem thật kỹ video này (hình ảnh, hành động và âm thanh nếu có) và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Chủ thể chính & ngoại hình/biểu cảm, (2) Diễn biến/hành động, (3) Bối cảnh, ánh sáng, màu sắc, (4) Chữ/âm thanh nổi bật (nếu có)."
+      : media.kind === "video-thumbnail"
+        ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT bằng tiếng Việt: chủ thể chính, biểu cảm/tư thế, đồ vật xung quanh, bối cảnh, màu sắc và chữ xuất hiện (nếu có)."
+        : "Hãy quan sát thật kỹ hình ảnh này và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng chính, ngoại hình, biểu cảm/hành động, (2) Các chi tiết nhỏ nổi bật xung quanh, (3) Bối cảnh, màu sắc, ánh sáng, (4) Toàn bộ chữ/caption xuất hiện trong ảnh (nếu có)."
+    : media.kind === "video"
       ? "Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả ngắn gọn trong 2-3 câu bằng tiếng Việt: đối tượng chính, hành động, bối cảnh, màu sắc và nội dung nổi bật để phục vụ tìm kiếm sau này."
       : media.kind === "video-thumbnail"
         ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả ngắn gọn trong 2 câu bằng tiếng Việt bối cảnh, đối tượng và nội dung hiển thị để phục vụ tìm kiếm."
         : "Hãy mô tả ngắn gọn hình ảnh này trong 2-3 câu bằng tiếng Việt: đối tượng chính, bối cảnh, chữ xuất hiện trong ảnh (nếu có) và chủ đề để phục vụ tìm kiếm.";
+
+  const fullPrompt = options?.question
+    ? `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`
+    : `Tên tệp: "${item.name}". ${kindPrompt}`;
+  const maxTokens = isDetailed ? 700 : 256;
 
   try {
     if (cfg.provider === "gemini") {
@@ -668,7 +680,7 @@ async function captionMediaWithAi(
             contents: [
               {
                 parts: [
-                  { text: `Tên tệp: "${item.name}". ${kindPrompt}` },
+                  { text: fullPrompt },
                   {
                     inlineData: {
                       mimeType: media.mimeType,
@@ -678,7 +690,7 @@ async function captionMediaWithAi(
                 ],
               },
             ],
-            generationConfig: { temperature: 0.2, maxOutputTokens: 256 },
+            generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens },
           }),
         }
       );
@@ -702,13 +714,13 @@ async function captionMediaWithAi(
         },
         body: JSON.stringify({
           model: cfg.openAiModel,
-          max_tokens: 220,
+          max_tokens: maxTokens,
           temperature: 0.2,
           messages: [
             {
               role: "user",
               content: [
-                { type: "text", text: `Tên tệp: "${item.name}". ${kindPrompt}` },
+                { type: "text", text: fullPrompt },
                 {
                   type: "image_url",
                   image_url: {
@@ -744,7 +756,7 @@ async function captionMediaWithAi(
           messages: [
             {
               role: "user",
-              content: `Tên tệp: "${item.name}". ${kindPrompt}`,
+              content: fullPrompt,
               images: [media.base64],
             },
           ],
@@ -1240,10 +1252,11 @@ export async function inspectSingleFileForAgent(params: {
   file: DriveItem;
   userEmail?: string;
   question?: string;
+  detailed?: boolean;
   contentLoader: (item: DriveItem) => Promise<string | null>;
   mediaLoader: (item: DriveItem) => Promise<LoadedMediaForAi | null>;
 }): Promise<{ content: string; source: string }> {
-  const { file, userEmail, question, contentLoader, mediaLoader } = params;
+  const { file, userEmail, question, detailed, contentLoader, mediaLoader } = params;
   const cfg = await getResolvedAiConfig(userEmail);
   const embedModelKey = getEmbedModelKey(cfg);
 
@@ -1261,11 +1274,10 @@ export async function inspectSingleFileForAgent(params: {
   // 2. Try multimodal media (image, video <= 15MB, video thumbnail, PDF <= 10MB)
   const media = await mediaLoader(file);
   if (media) {
-    const caption = await captionMediaWithAi(
-      file,
-      media,
-      cfg
-    );
+    const caption = await captionMediaWithAi(file, media, cfg, {
+      detailed,
+      question,
+    });
     if (caption) {
       // Cache into pgvector with updated embedding so future searches find it immediately
       if (userEmail && supabaseStore.isConfigured()) {
@@ -1302,6 +1314,61 @@ export async function inspectSingleFileForAgent(params: {
     content: `Không thể đọc nội dung nhị phân của tệp "${file.name}" (${file.mimeType}, ${(file.size / (1024 * 1024)).toFixed(2)} MB). Chỉ có metadata.`,
     source: "metadata-only",
   };
+}
+
+/**
+ * Updates a file's stored description (content_excerpt) in Supabase pgvector
+ * and immediately re-embeds it with the active embedding model so search reflects the correction.
+ */
+export async function updateFileDescriptionForAgent(params: {
+  file: DriveItem;
+  userEmail?: string;
+  description: string;
+}): Promise<{ ok: boolean; embedModel?: string; error?: string }> {
+  const { file, userEmail, description } = params;
+  const cleanDesc = description.trim();
+  if (!cleanDesc) {
+    return { ok: false, error: "Nội dung mô tả mới không được để trống." };
+  }
+  if (!userEmail || !supabaseStore.isConfigured()) {
+    return {
+      ok: false,
+      error: "Cần đăng nhập Google Drive và cấu hình Supabase để lưu mô tả tệp.",
+    };
+  }
+
+  const cfg = await getResolvedAiConfig(userEmail);
+  const embedModelKey = getEmbedModelKey(cfg);
+  const vecs = await computeEmbeddings(
+    [buildFileDocumentText({ ...file, previewContent: cleanDesc })],
+    cfg,
+    "RETRIEVAL_DOCUMENT"
+  );
+
+  if (vecs && vecs[0]?.length === EMBED_DIMENSIONS) {
+    await supabaseStore.upsertDriveEmbeddings(userEmail, embedModelKey, [
+      {
+        fileId: file.id,
+        modifiedTime: file.modifiedTime,
+        name: file.name,
+        mimeType: file.mimeType,
+        size: file.size,
+        starred: file.starred,
+        trashed: file.trashed,
+        contentExcerpt: cleanDesc,
+        embedding: vecs[0],
+      },
+    ]);
+  } else {
+    await supabaseStore.updateContentExcerpt(
+      userEmail,
+      embedModelKey,
+      file.id,
+      cleanDesc
+    );
+  }
+
+  return { ok: true, embedModel: embedModelKey };
 }
 
 interface LlmRagOutput {

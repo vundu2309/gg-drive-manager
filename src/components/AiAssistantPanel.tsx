@@ -94,6 +94,8 @@ function getToolRunningLabel(toolName: string): string {
       return "Đang tìm tệp trong Drive (pgvector)...";
     case "inspect_file_content":
       return "Đang đọc & phân tích nội dung tệp...";
+    case "update_file_description":
+      return "Đang cập nhật mô tả & tạo lại vector tệp...";
     case "get_drive_stats":
       return "Đang thống kê kho Google Drive...";
     case "analyze_media_batch":
@@ -968,7 +970,9 @@ export function AiAssistantPanel({
                         <span>
                           {tName === "inspect_file_content" && output?.name
                             ? `Đã đọc nội dung "${String(output.name)}"`
-                            : tName === "get_drive_stats"
+                            : tName === "update_file_description" && output?.name
+                              ? `Đã cập nhật mô tả cho "${String(output.name)}"`
+                              : tName === "get_drive_stats"
                               ? "Đã thống kê Google Drive"
                               : tName === "analyze_media_batch"
                                 ? `Đã quét ${String(output?.analyzedNow ?? 0)} ảnh/video vào pgvector`

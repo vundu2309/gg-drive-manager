@@ -19,6 +19,7 @@ import {
   analyzeAndIndexMediaBatch,
   inspectSingleFileForAgent,
   searchDriveForAgent,
+  updateFileDescriptionForAgent,
 } from "@/lib/ai-search";
 import type { AiSearchMatch, DriveItem } from "@/types/drive";
 
@@ -241,26 +242,55 @@ export async function POST(request: NextRequest) {
           );
 
           if (mentionedFile) {
-            hadInspectTool = true;
-            const inspected = await inspectSingleFileForAgent({
-              file: mentionedFile,
-              userEmail,
-              question: userQuery,
-              contentLoader: (item) => driveService.readFileContentForAi(item),
-              mediaLoader: (item) =>
-                driveService.readMediaForAi(item, {
-                  preferVideoThumbnail: true,
-                }),
-            });
-            lastTotalScanned = allFiles.length;
-            lastToolMatches = [
-              {
-                ...mentionedFile,
-                relevanceScore: 98,
-                matchReason: inspected.content.slice(0, 120),
-              },
-            ];
-            preFetchedContextBlock = `\n\n[Dữ liệu tệp đã kiểm tra trực tiếp cho câu hỏi này]\n- Tên tệp: ${mentionedFile.name} (${mentionedFile.mimeType}, ${(mentionedFile.size / (1024 * 1024)).toFixed(2)} MB)\n- Nội dung phân tích (${inspected.source}): ${inspected.content}`;
+            // Check if user wants to UPDATE/CORRECT this file's stored description
+            const updateMatch = userQuery.match(
+              /(?:sửa|chỉnh sửa|cập nhật|đổi|đặt lại|ghi nhận lại)\s+(?:mô tả|nội dung)[^:]*?(?:thành|là|:)\s*(.+)$/i
+            );
+            if (updateMatch && updateMatch[1]?.trim()) {
+              const newDesc = updateMatch[1].trim().replace(/^["'“”]+|["'“”]+$/g, "");
+              const updated = await updateFileDescriptionForAgent({
+                file: mentionedFile,
+                userEmail,
+                description: newDesc,
+              });
+              lastTotalScanned = allFiles.length;
+              lastToolMatches = [
+                {
+                  ...mentionedFile,
+                  relevanceScore: 100,
+                  matchReason: newDesc.slice(0, 120),
+                },
+              ];
+              preFetchedContextBlock = updated.ok
+                ? `\n\n[Đã cập nhật thành công mô tả & vector tìm kiếm cho tệp "${mentionedFile.name}" thành: "${newDesc}". Hãy xác nhận ngắn gọn cho người dùng.]`
+                : `\n\n[Không thể cập nhật mô tả cho tệp "${mentionedFile.name}": ${updated.error}]`;
+            } else {
+              const wantsDetailed =
+                /chi tiết|kỹ hơn|rõ hơn|cụ thể hơn|phân tích sâu|detail/i.test(
+                  userQuery
+                );
+              hadInspectTool = true;
+              const inspected = await inspectSingleFileForAgent({
+                file: mentionedFile,
+                userEmail,
+                question: userQuery,
+                detailed: wantsDetailed,
+                contentLoader: (item) => driveService.readFileContentForAi(item),
+                mediaLoader: (item) =>
+                  driveService.readMediaForAi(item, {
+                    preferVideoThumbnail: true,
+                  }),
+              });
+              lastTotalScanned = allFiles.length;
+              lastToolMatches = [
+                {
+                  ...mentionedFile,
+                  relevanceScore: 98,
+                  matchReason: inspected.content.slice(0, 120),
+                },
+              ];
+              preFetchedContextBlock = `\n\n[Dữ liệu tệp đã kiểm tra trực tiếp cho câu hỏi này]\n- Tên tệp: ${mentionedFile.name} (${mentionedFile.mimeType}, ${(mentionedFile.size / (1024 * 1024)).toFixed(2)} MB)\n- Nội dung phân tích (${inspected.source}): ${inspected.content}`;
+            }
           } else {
             // For short follow-ups ("có ảnh nào gần giống không?"), merge with previous user turn for better search recall
             const userTexts = uiMessages
@@ -382,7 +412,8 @@ Nguyên tắc làm việc:
 1. Luôn trả lời tự nhiên, gọn gàng bằng tiếng Việt (dùng gạch đầu dòng rõ ràng, KHÔNG in mã ID nội bộ dài như \`(id: 13dXq...)\` ra cho người dùng đọc).
 2. Khi người dùng hỏi về tệp trên Drive, HÃY DÙNG ĐÚNG TOOL thay vì đoán:
    - \`search_drive_files\`: tìm tệp theo ngữ nghĩa (pgvector), lọc loại file (video, image, pdf, doc, spreadsheet, archive, folder), sắp xếp (newest, largest, smallest, oldest) và **đúng số lượng \`limit\`** người dùng yêu cầu.
-   - \`inspect_file_content\`: đọc nội dung THỰC TẾ bên trong 1 tệp cụ thể (mã nguồn, Google Docs/Sheets, ảnh, video ≤ 15MB, thumbnail video lớn, PDF) bằng \`fileId\`. Khi người dùng hỏi "nội dung của file đó là gì?" hoặc tìm video theo nội dung mà tên file là mã ngẫu nhiên (như Uo71.mp4), hãy gọi \`inspect_file_content\` trên các ứng viên phù hợp!
+   - \`inspect_file_content\`: đọc nội dung THỰC TẾ bên trong 1 tệp cụ thể (mã nguồn, Google Docs/Sheets, ảnh, video ≤ 15MB, thumbnail video lớn, PDF) bằng \`fileId\`. Đặt \`detailed: true\` khi người dùng yêu cầu mô tả chi tiết/phân tích kỹ tệp đó!
+   - \`update_file_description\`: sửa/cập nhật mô tả nội dung của 1 tệp trong cơ sở dữ liệu tìm kiếm (pgvector) và tạo lại vector ngay khi người dùng báo mô tả cũ bị sai hoặc muốn ghi chú lại nội dung tệp.
    - \`get_drive_stats\`: thống kê tổng số tệp, dung lượng và phân bổ loại tệp.
    - \`analyze_media_batch\`: quét & lập chỉ mục mô tả nội dung cho hàng loạt ảnh/video mới vào pgvector khi người dùng yêu cầu.
 3. Khi người dùng nói "thử lại đi / tôi vừa thêm", hãy gọi lại \`search_drive_files\` với \`sortBy: "newest"\` theo đúng chủ đề lượt ngay trước, và nếu là video/ảnh mới upload có tên dạng mã, hãy gọi \`inspect_file_content\` để xem trực tiếp nội dung bên trong!
@@ -487,15 +518,20 @@ Lưu ý:
 
         inspect_file_content: tool({
           description:
-            "Đọc và phân tích nội dung THỰC TẾ bên trong một tệp (văn bản, code, Google Docs/Sheets, ảnh, video <= 15MB, thumbnail video lớn, PDF).",
+            "Đọc và phân tích nội dung THỰC TẾ bên trong một tệp (văn bản, code, Google Docs/Sheets, ảnh, video <= 15MB, thumbnail video lớn, PDF). Dùng detailed=true khi người dùng yêu cầu mô tả chi tiết.",
           inputSchema: z.object({
             fileId: z.string().describe("ID chính xác của tệp trên Google Drive"),
             question: z
               .string()
               .optional()
               .describe("Câu hỏi cụ thể về nội dung tệp"),
+            detailed: z
+              .boolean()
+              .optional()
+              .default(false)
+              .describe("Đặt true để AI quan sát kỹ và mô tả chi tiết nhiều ý hơn"),
           }),
-          execute: async ({ fileId, question }) => {
+          execute: async ({ fileId, question, detailed }) => {
             hadInspectTool = true;
             const files = await getDriveFiles(false);
             const target = files.find((f) => f.id === fileId);
@@ -507,6 +543,7 @@ Lưu ý:
               file: target,
               userEmail,
               question,
+              detailed: Boolean(detailed),
               contentLoader: (item) => driveService.readFileContentForAi(item),
               mediaLoader: (item) =>
                 driveService.readMediaForAi(item, {
@@ -522,6 +559,42 @@ Lưu ý:
               size: target.size,
               source: inspected.source,
               content: inspected.content,
+            };
+          },
+        }),
+
+        update_file_description: tool({
+          description:
+            "Chỉnh sửa/cập nhật mô tả nội dung đã lưu của một tệp trong Supabase pgvector và tạo lại vector tìm kiếm ngay lập tức.",
+          inputSchema: z.object({
+            fileId: z.string().describe("ID chính xác của tệp trên Google Drive"),
+            description: z
+              .string()
+              .min(1)
+              .describe("Mô tả nội dung mới chính xác do người dùng yêu cầu"),
+          }),
+          execute: async ({ fileId, description }) => {
+            const files = await getDriveFiles(false);
+            const target = files.find((f) => f.id === fileId);
+            if (!target) {
+              return { error: `Không tìm thấy tệp với ID ${fileId}.` };
+            }
+
+            const res = await updateFileDescriptionForAgent({
+              file: target,
+              userEmail,
+              description,
+            });
+            if (!res.ok) {
+              return { error: res.error || "Không thể cập nhật mô tả tệp." };
+            }
+
+            return {
+              ok: true,
+              id: target.id,
+              name: target.name,
+              description: description.trim(),
+              embedModel: res.embedModel,
             };
           },
         }),
