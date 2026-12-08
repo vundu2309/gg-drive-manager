@@ -211,7 +211,11 @@ async function computeEmbeddingsDetailed(
           };
           return {
             vectors: null,
-            rateLimited: res.status === 429,
+            rateLimited:
+              res.status === 429 ||
+              res.status === 502 ||
+              res.status === 503 ||
+              res.status === 504,
             error:
               errData?.detail ||
               errData?.error?.message ||
@@ -930,7 +934,11 @@ export async function analyzeAndIndexMediaBatch(
         remaining: pending.length,
         analyzedNames: [],
         mode: "voyage-multimodal",
-        rateLimited: res.status === 429,
+        rateLimited:
+          res.status === 429 ||
+          res.status === 502 ||
+          res.status === 503 ||
+          res.status === 504,
         error:
           errData?.detail ||
           errData?.error?.message ||
