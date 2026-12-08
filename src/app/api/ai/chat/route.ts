@@ -3,6 +3,7 @@ import {
   convertToModelMessages,
   createUIMessageStreamResponse,
   isStepCount,
+  smoothStream,
   streamText,
   tool,
   type UIMessage,
@@ -191,6 +192,10 @@ export async function POST(request: NextRequest) {
     const result = streamText({
       model,
       providerOptions,
+      experimental_transform: smoothStream({
+        delayInMs: 12,
+        chunking: "word",
+      }),
       system: `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 
@@ -444,6 +449,11 @@ Nguyên tắc làm việc:
 
     return createUIMessageStreamResponse({
       stream: result.toUIMessageStream({ sendReasoning: true }),
+      headers: {
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        "Content-Encoding": "none",
+      },
     });
   } catch (err) {
     console.error("POST /api/ai/chat error:", err);

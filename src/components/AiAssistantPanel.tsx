@@ -273,9 +273,11 @@ export function AiAssistantPanel({
 
   useEffect(() => {
     if (open) {
-      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      scrollEndRef.current?.scrollIntoView({
+        behavior: isStreaming ? "auto" : "smooth",
+      });
     }
-  }, [messages, open, status]);
+  }, [messages, open, status, isStreaming]);
 
   useEffect(() => {
     if (open) {
@@ -534,7 +536,9 @@ export function AiAssistantPanel({
             </div>
           </div>
         ) : (
-          messages.map((message) => {
+          messages.map((message, msgIndex) => {
+            const isLastMessage = msgIndex === messages.length - 1;
+            const isCurrentMessageStreaming = isLastMessage && isStreaming;
             if (message.role === "user") {
               const userText = (message.parts || [])
                 .filter(
@@ -597,7 +601,7 @@ export function AiAssistantPanel({
             const finalVerifiedFiles =
               citedFiles.length > 0
                 ? citedFiles
-                : hasInspectedFile
+                : hasInspectedFile || isCurrentMessageStreaming
                   ? []
                   : allCandidateFiles;
 
@@ -652,12 +656,21 @@ export function AiAssistantPanel({
                   }
 
                   if (part.type === "text" && part.text.trim()) {
+                    const isTextStreaming =
+                      isCurrentMessageStreaming &&
+                      idx === assistantParts.length - 1;
                     return (
                       <div
                         key={idx}
                         className="rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5"
                       >
                         <FormattedAiText text={part.text} />
+                        {isTextStreaming && (
+                          <span
+                            aria-hidden="true"
+                            className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-indigo-500 align-middle"
+                          />
+                        )}
                       </div>
                     );
                   }
@@ -848,6 +861,36 @@ export function AiAssistantPanel({
             );
           })
         )}
+
+        {isStreaming &&
+          (() => {
+            const lastMsg = messages[messages.length - 1];
+            const lastParts =
+              lastMsg?.role === "assistant" ? lastMsg.parts || [] : [];
+            const hasRunningTool = lastParts.some(
+              (p) =>
+                isToolUIPart(p) &&
+                p.state !== "output-available" &&
+                p.state !== "output-error"
+            );
+            const lastPart = lastParts[lastParts.length - 1];
+            const isActivelyTyping =
+              (lastPart?.type === "text" && Boolean(lastPart.text.trim())) ||
+              (lastPart?.type === "reasoning" && lastPart.state === "streaming");
+
+            if (hasRunningTool || isActivelyTyping) return null;
+
+            return (
+              <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2 text-[12px] text-indigo-800">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600" />
+                <span>
+                  {status === "submitted"
+                    ? "AI đang tiếp nhận và phân tích câu hỏi..."
+                    : "AI đang tổng hợp câu trả lời..."}
+                </span>
+              </div>
+            );
+          })()}
 
         {error && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12.5px] text-rose-700">
