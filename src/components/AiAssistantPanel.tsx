@@ -151,8 +151,8 @@ function historyToUiMessages(turns: AiChatTurn[]): UIMessage[] {
 }
 
 function renderInlineFormatted(text: string) {
-  // Safely render **bold** and `code` tokens without dangerouslySetInnerHTML
-  const segments = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  // Safely render **bold**, *italic*, and `code` tokens without dangerouslySetInnerHTML
+  const segments = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g);
   return segments.map((seg, i) => {
     if (seg.startsWith("**") && seg.endsWith("**") && seg.length > 4) {
       return (
@@ -171,6 +171,13 @@ function renderInlineFormatted(text: string) {
         </code>
       );
     }
+    if (seg.startsWith("*") && seg.endsWith("*") && seg.length > 2) {
+      return (
+        <em key={i} className="italic text-[#3F3F46]">
+          {seg.slice(1, -1)}
+        </em>
+      );
+    }
     return <span key={i}>{seg}</span>;
   });
 }
@@ -182,6 +189,25 @@ function FormattedAiText({ text }: { text: string }) {
       {lines.map((line, idx) => {
         const trimmed = line.trim();
         if (!trimmed) return <div key={idx} className="h-1" />;
+        const quoteMatch = trimmed.match(/^>\s?(.*)$/);
+        if (quoteMatch) {
+          return (
+            <blockquote
+              key={idx}
+              className="border-l-2 border-[#D4D4D8] pl-3 text-[#52525B]"
+            >
+              {renderInlineFormatted(quoteMatch[1])}
+            </blockquote>
+          );
+        }
+        const headingMatch = trimmed.match(/^#{1,3}\s+(.*)$/);
+        if (headingMatch) {
+          return (
+            <p key={idx} className="font-semibold text-[#18181B]">
+              {renderInlineFormatted(headingMatch[1])}
+            </p>
+          );
+        }
         const bulletMatch = trimmed.match(/^[-•*]\s+(.*)$/);
         if (bulletMatch) {
           return (
