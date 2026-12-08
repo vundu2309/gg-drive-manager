@@ -11,10 +11,13 @@ import {
 import {
   ArrowDownUp,
   ChevronRight,
+  Clock,
   Download,
   EyeOff,
   FolderInput,
   FolderOpen,
+  HardDrive,
+  Image as ImageIcon,
   LayoutGrid,
   List,
   Menu,
@@ -28,6 +31,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
   UploadCloud,
   X,
 } from "lucide-react";
@@ -656,7 +660,7 @@ export function DriveWorkspace() {
 
   return (
     <div
-      className="relative flex h-screen w-full overflow-hidden bg-[#F7F7F5]"
+      className="relative flex h-[100dvh] w-full overflow-hidden bg-[#F7F7F5]"
       onDragEnter={onDragEnter}
       onDragOver={(e) => e.preventDefault()}
       onDragLeave={onDragLeave}
@@ -731,22 +735,22 @@ export function DriveWorkspace() {
 
       {/* Main Workspace Surface */}
       <main className="flex min-w-0 flex-1 flex-col bg-white md:my-2 md:mr-2 md:rounded-2xl md:border md:border-[#E7E6E2]">
-        {/* Unified Top Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7E6E2] px-4 py-3 sm:px-6">
-          {/* Left: Mobile menu + SINGLE Unified Smart Search Bar */}
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+        {/* Mobile-First Unified Top Header */}
+        <header className="flex items-center justify-between gap-2 border-b border-[#E7E6E2] px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
+          {/* Left: Mobile menu + Unified Smart Search Bar */}
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileSidebarOpen(true)}
               aria-label="Mở menu"
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#E7E6E2] text-[#52525B] hover:bg-zinc-50 md:hidden"
+              className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#E7E6E2] text-[#52525B] hover:bg-zinc-50 md:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
 
             <form
               onSubmit={handleAskAiFromTopBar}
-              className="relative flex w-full max-w-xl items-center rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] pl-3 pr-1.5 transition-[border-color,background-color] duration-150 focus-within:border-[#2563EB] focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15"
+              className="relative flex min-w-0 flex-1 items-center rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] pl-3 pr-1.5 transition-[border-color,background-color] duration-150 focus-within:border-[#2563EB] focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15 sm:max-w-xl"
             >
               <Search className="h-4 w-4 shrink-0 text-[#A1A1AA]" />
               <input
@@ -754,25 +758,25 @@ export function DriveWorkspace() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm theo tên hoặc nhấn Enter để hỏi Trợ lý AI..."
-                className="w-full bg-transparent px-2.5 py-2 text-[13.5px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none"
+                placeholder="Tìm tệp hoặc hỏi AI..."
+                className="min-w-0 flex-1 bg-transparent px-2 py-2 text-[16px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none sm:text-[13.5px]"
               />
               {searchQuery ? (
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={() => setSearchQuery("")}
                     aria-label="Xóa từ khóa"
-                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#71717A] hover:bg-zinc-200/70 hover:text-[#18181B]"
+                    className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[#71717A] hover:bg-zinc-200/70 hover:text-[#18181B]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="submit"
-                    className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1 text-[12px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.97]"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-[12px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.97]"
                   >
                     <Sparkles className="h-3 w-3" />
-                    Hỏi AI
+                    <span className="hidden sm:inline">Hỏi AI</span>
                   </button>
                 </div>
               ) : (
@@ -783,22 +787,23 @@ export function DriveWorkspace() {
             </form>
           </div>
 
-          {/* Right: Safe Mode + AI Panel Toggle + Sort + View + Refresh */}
-          <div className="flex items-center gap-1.5">
+          {/* Right: Safe Mode + Desktop Controls (mobile keeps header clean & single-row) */}
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={handleToggleSafeMode}
               title="Safe Mode: Ẩn toàn bộ thumbnail và bản xem trước tệp"
-              className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12.5px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
+              aria-label="Bật tắt Safe Mode"
+              className={`flex h-10 w-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl border text-[12.5px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] sm:h-9 sm:w-auto sm:px-2.5 ${
                 safeMode
                   ? "border-emerald-300 bg-emerald-50 text-emerald-800"
                   : "border-[#E7E6E2] bg-white text-[#52525B] hover:bg-zinc-50 hover:text-[#18181B]"
               }`}
             >
               {safeMode ? (
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <ShieldCheck className="h-4 w-4 text-emerald-600 sm:h-3.5 sm:w-3.5" />
               ) : (
-                <Shield className="h-3.5 w-3.5 text-[#71717A]" />
+                <Shield className="h-4 w-4 text-[#71717A] sm:h-3.5 sm:w-3.5" />
               )}
               <span className="hidden sm:inline">Safe Mode</span>
             </button>
@@ -808,7 +813,7 @@ export function DriveWorkspace() {
               onClick={() =>
                 setRightPane((prev) => (prev === "ai" ? "none" : "ai"))
               }
-              className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${
+              className={`hidden cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] md:flex ${
                 rightPane === "ai"
                   ? "border-indigo-300 bg-indigo-50 text-indigo-700"
                   : "border-[#E7E6E2] bg-white text-[#18181B] hover:bg-zinc-50"
@@ -838,11 +843,11 @@ export function DriveWorkspace() {
                       : "modifiedTime"
                 )
               }
-              className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E7E6E2] bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-[#52525B] transition-[background-color,color] duration-150 hover:bg-zinc-50 hover:text-[#18181B]"
+              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#E7E6E2] bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-[#52525B] transition-[background-color,color] duration-150 hover:bg-zinc-50 hover:text-[#18181B] sm:flex"
               title="Đổi tiêu chí sắp xếp"
             >
               <ArrowDownUp className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">
+              <span className="hidden lg:inline">
                 {sortBy === "name"
                   ? "Tên"
                   : sortBy === "size"
@@ -851,7 +856,7 @@ export function DriveWorkspace() {
               </span>
             </button>
 
-            <div className="flex rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] p-0.5">
+            <div className="hidden rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] p-0.5 sm:flex">
               <button
                 type="button"
                 onClick={() => handleChangeLayoutMode("grid")}
@@ -882,7 +887,7 @@ export function DriveWorkspace() {
               type="button"
               onClick={fetchFiles}
               aria-label="Làm mới"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[#E7E6E2] bg-white text-[#52525B] transition-[background-color,color] duration-150 hover:bg-zinc-50 hover:text-[#18181B]"
+              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[#E7E6E2] bg-white text-[#52525B] transition-[background-color,color] duration-150 hover:bg-zinc-50 hover:text-[#18181B] sm:flex"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`}
@@ -891,41 +896,91 @@ export function DriveWorkspace() {
           </div>
         </header>
 
-        {/* Sub-header: Breadcrumbs + Type Filter Chips */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2F1ED] px-4 py-2.5 sm:px-6">
-          <div className="flex min-w-0 items-center gap-1 text-[13.5px]">
-            {activeView === "my-drive" ? (
-              breadcrumbs.map((crumb, idx) => {
-                const isLast = idx === breadcrumbs.length - 1;
-                return (
-                  <div key={crumb.id} className="flex min-w-0 items-center gap-1">
-                    {idx > 0 && (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleOpenFolder(crumb.id)}
-                      className={`truncate rounded-md px-1.5 py-0.5 transition-[background-color,color] duration-150 ${
-                        isLast
-                          ? "font-semibold text-[#18181B]"
-                          : "cursor-pointer font-medium text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
-                      }`}
+        {/* Sub-header: Breadcrumbs + Mobile Quick View/Sort + Scrollable Filter Chips */}
+        <div className="flex flex-col gap-2 border-b border-[#F2F1ED] px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-6 sm:py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1 overflow-x-auto text-[13.5px]">
+              {activeView === "my-drive" ? (
+                breadcrumbs.map((crumb, idx) => {
+                  const isLast = idx === breadcrumbs.length - 1;
+                  return (
+                    <div
+                      key={crumb.id}
+                      className="flex shrink-0 items-center gap-1"
                     >
-                      {crumb.name}
-                    </button>
-                  </div>
-                );
-              })
-            ) : (
-              <span className="font-semibold text-[#18181B]">
-                {VIEW_TITLES[activeView]}
-              </span>
+                      {idx > 0 && (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#A1A1AA]" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFolder(crumb.id)}
+                        className={`max-w-[160px] truncate rounded-md px-1.5 py-0.5 transition-[background-color,color] duration-150 sm:max-w-none ${
+                          isLast
+                            ? "font-semibold text-[#18181B]"
+                            : "cursor-pointer font-medium text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                        }`}
+                      >
+                        {crumb.name}
+                      </button>
+                    </div>
+                  );
+                })
+              ) : (
+                <span className="font-semibold text-[#18181B]">
+                  {VIEW_TITLES[activeView]}
+                </span>
+              )}
+            </div>
+
+            {/* Mobile-only compact Sort + Layout toggle */}
+            {activeView !== "photos" && (
+              <div className="flex shrink-0 items-center gap-1 sm:hidden">
+                <button
+                  type="button"
+                  onClick={() =>
+                    toggleSort(
+                      sortBy === "modifiedTime"
+                        ? "name"
+                        : sortBy === "name"
+                          ? "size"
+                          : "modifiedTime"
+                    )
+                  }
+                  aria-label="Sắp xếp"
+                  className="flex h-8 items-center gap-1 rounded-lg border border-[#E7E6E2] bg-white px-2 text-[11.5px] font-medium text-[#52525B]"
+                >
+                  <ArrowDownUp className="h-3 w-3" />
+                  <span>
+                    {sortBy === "name"
+                      ? "Tên"
+                      : sortBy === "size"
+                        ? "Nặng"
+                        : "Mới"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeLayoutMode(
+                      layoutMode === "grid" ? "list" : "grid"
+                    )
+                  }
+                  aria-label="Đổi dạng hiển thị"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#E7E6E2] bg-white text-[#52525B]"
+                >
+                  {layoutMode === "grid" ? (
+                    <List className="h-3.5 w-3.5" />
+                  ) : (
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
             )}
           </div>
 
           {/* Quick File-Type Filter Chips */}
           {activeView !== "photos" && (
-            <div className="flex items-center gap-1 overflow-x-auto">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0">
               {TYPE_FILTERS.map((f) => {
                 const count = filterCounts[f.id];
                 if (f.id !== "all" && count === 0) return null;
@@ -1078,7 +1133,7 @@ export function DriveWorkspace() {
                       Tệp ({files.length})
                     </h2>
                     <div
-                      className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${
+                      className={`grid grid-cols-2 gap-2.5 sm:grid-cols-2 sm:gap-3 ${
                         hasRightPane
                           ? "xl:grid-cols-2 2xl:grid-cols-3"
                           : "lg:grid-cols-3 xl:grid-cols-4"
@@ -1105,7 +1160,7 @@ export function DriveWorkspace() {
                             }`}
                           >
                             {/* Preview Thumbnail Area */}
-                            <div className="relative flex h-32 items-center justify-center overflow-hidden border-b border-[#F2F1ED] bg-[#FAF9F7]">
+                            <div className="relative flex h-24 items-center justify-center overflow-hidden border-b border-[#F2F1ED] bg-[#FAF9F7] sm:h-32">
                               {safeMode ? (
                                 <div className="flex flex-col items-center gap-1.5">
                                   <FileIcon item={file} size="md" />
@@ -1295,8 +1350,18 @@ export function DriveWorkspace() {
             )}
           </div>
 
-          {/* Desktop Docked Right Pane: AI Assistant (kept mounted to preserve live stream) OR File Preview */}
-          <div className="hidden h-full lg:block">
+          {/* Responsive Right Pane: full-screen overlay on mobile (< lg), docked side panel on desktop (>= lg).
+              Single mounted AiAssistantPanel preserves streaming state across breakpoints! */}
+          <div
+            className={
+              hasRightPane
+                ? "fixed inset-0 z-40 flex justify-end bg-white lg:static lg:z-auto lg:h-full lg:bg-transparent"
+                : "hidden lg:block"
+            }
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) setRightPane("none");
+            }}
+          >
             <AiAssistantPanel
               open={rightPane === "ai"}
               onClose={() => setRightPane("none")}
@@ -1333,53 +1398,76 @@ export function DriveWorkspace() {
             )}
           </div>
         </div>
-      </main>
 
-      {/* Mobile Slide-Over Right Pane (AI Assistant OR File Preview) */}
-      {hasRightPane && (
-        <div
-          className="fixed inset-0 z-40 flex justify-end bg-black/30 lg:hidden"
-          onMouseDown={(e) =>
-            e.target === e.currentTarget && setRightPane("none")
-          }
+        {/* Mobile Bottom Navigation Bar (native-feel 44px+ touch targets) */}
+        <nav
+          aria-label="Điều hướng di động"
+          className="flex shrink-0 items-center justify-around border-t border-[#E7E6E2] bg-white px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1.5 md:hidden"
         >
-          {rightPane === "ai" ? (
-            <AiAssistantPanel
-              open
-              onClose={() => setRightPane("none")}
-              onSelectMatch={handleAiSelectMatch}
-              onOpenAiSettings={() => setAiSettingsOpen(true)}
-              aiConfig={session?.ai || null}
-              currentFiles={items}
-              mode={driveMode}
-              externalQuery={aiExternalQuery}
-              hydratedHistory={aiTurns}
-              onClearHistory={handleClearAiHistory}
-              onMessageCountChange={setAiMessageCount}
-            />
-          ) : (
-            <FilePreviewDrawer
-              key={`${selectedItem?.id || "none"}:${safeMode ? "safe" : "open"}`}
-              item={selectedItem}
-              mode={driveMode}
-              safeMode={safeMode}
-              canReturnToAi={openedFromAi || aiMessageCount > 0}
-              onReturnToAi={() => setRightPane("ai")}
-              onClose={() => {
-                setRightPane("none");
-                setSelectedItem(null);
-              }}
-              onDownload={handleDownload}
-              onRename={(item) => setRenameTarget(item)}
-              onMove={(item) => openMoveModal(item)}
-              onToggleStar={handleToggleStar}
-              onTrash={handleTrash}
-              onRestore={handleRestore}
-              onDeletePermanent={handleDeletePermanent}
-            />
-          )}
-        </div>
-      )}
+          <button
+            type="button"
+            onClick={() => handleSelectView("my-drive")}
+            className={`flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10.5px] font-medium ${
+              activeView === "my-drive" && rightPane !== "ai"
+                ? "text-[#2563EB]"
+                : "text-[#71717A]"
+            }`}
+          >
+            <HardDrive className="h-5 w-5" />
+            <span>Drive</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectView("recent")}
+            className={`flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10.5px] font-medium ${
+              activeView === "recent" && rightPane !== "ai"
+                ? "text-[#2563EB]"
+                : "text-[#71717A]"
+            }`}
+          >
+            <Clock className="h-5 w-5" />
+            <span>Gần đây</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm active:scale-[0.95] disabled:opacity-50"
+            aria-label="Tải tệp lên"
+          >
+            <Upload className="h-5 w-5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectView("photos")}
+            className={`flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10.5px] font-medium ${
+              activeView === "photos" && rightPane !== "ai"
+                ? "text-[#2563EB]"
+                : "text-[#71717A]"
+            }`}
+          >
+            <ImageIcon className="h-5 w-5" />
+            <span>Photos</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setRightPane((prev) => (prev === "ai" ? "none" : "ai"))
+            }
+            className={`relative flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10.5px] font-medium ${
+              rightPane === "ai" ? "text-indigo-600" : "text-[#71717A]"
+            }`}
+          >
+            <Sparkles className="h-5 w-5" />
+            <span>AI Agent</span>
+            {aiMessageCount > 0 && (
+              <span className="absolute right-2 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-semibold text-white">
+                {aiMessageCount}
+              </span>
+            )}
+          </button>
+        </nav>
+      </main>
 
       {/* Drag & Drop Full-Screen Overlay */}
       {isDraggingOver && (

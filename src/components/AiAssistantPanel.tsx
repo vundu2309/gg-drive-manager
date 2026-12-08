@@ -312,7 +312,7 @@ export function AiAssistantPanel({
   if (!open) return null;
 
   return (
-    <aside className="animate-drawer-enter flex h-full w-full max-w-[400px] shrink-0 flex-col border-l border-[#E7E6E2] bg-white lg:w-[390px]">
+    <aside className="animate-drawer-enter flex h-full w-full shrink-0 flex-col bg-white lg:w-[390px] lg:border-l lg:border-[#E7E6E2]">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[#E7E6E2] px-4 py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -650,13 +650,13 @@ export function AiAssistantPanel({
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Bottom Composer with Stop / Send */}
+      {/* Bottom Composer with Stop / Send (16px on mobile prevents iOS Safari auto-zoom) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           handleSend();
         }}
-        className="border-t border-[#E7E6E2] bg-white p-3"
+        className="border-t border-[#E7E6E2] bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5"
       >
         <div className="flex items-center gap-2 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3 py-2 focus-within:border-[#2563EB] focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
           <input
@@ -664,8 +664,8 @@ export function AiAssistantPanel({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Hỏi AI tìm tệp, đọc nội dung hoặc thống kê Drive..."
-            className="w-full bg-transparent text-[13px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none"
+            placeholder="Hỏi AI tìm tệp, đọc nội dung hoặc thống kê..."
+            className="w-full bg-transparent text-[16px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none sm:text-[13px]"
           />
           {isStreaming ? (
             <button

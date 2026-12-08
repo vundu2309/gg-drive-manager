@@ -76,7 +76,7 @@ export function FilePreviewDrawer({
 
   return (
     <>
-      <aside className="animate-drawer-enter flex h-full w-full max-w-[400px] shrink-0 flex-col border-l border-[#E7E6E2] bg-white lg:w-[390px]">
+      <aside className="animate-drawer-enter flex h-full w-full shrink-0 flex-col bg-white pb-[env(safe-area-inset-bottom)] lg:w-[390px] lg:border-l lg:border-[#E7E6E2]">
         {/* Optional Back to AI Thread bar */}
         {canReturnToAi && onReturnToAi && (
           <div className="border-b border-[#F2F1ED] bg-[#FAF9F7] px-4 py-2">
