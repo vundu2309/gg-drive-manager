@@ -458,7 +458,12 @@ async function rankByVectorSimilarity(
         const simMap = new Map<string, number>();
         for (const m of pgMatches) {
           simMap.set(m.fileId, m.similarity);
-          if (m.contentExcerpt) cachedExcerpts.set(m.fileId, m.contentExcerpt);
+          if (
+            m.contentExcerpt &&
+            !m.contentExcerpt.startsWith("[Voyage Multimodal")
+          ) {
+            cachedExcerpts.set(m.fileId, m.contentExcerpt);
+          }
         }
 
         const scored = files.map((file) => ({
@@ -801,11 +806,14 @@ export async function analyzeAndIndexMediaBatch(
   const useOllamaVisionCaption = Boolean(
     cfg.provider === "ollama" && cfg.ollamaBaseUrl && cfg.ollamaModel
   );
-  const captionedSet = await supabaseStore.getCaptionedFileIds(
-    userEmail,
-    embedModelKey,
-    useOllamaVisionCaption
-  );
+  const [captionedSet, existingExcerpts] = await Promise.all([
+    supabaseStore.getCaptionedFileIds(
+      userEmail,
+      embedModelKey,
+      useOllamaVisionCaption
+    ),
+    supabaseStore.getExistingExcerptsMap(userEmail),
+  ]);
   const pending = mediaFiles.filter((f) => !captionedSet.has(f.id));
   // When Ollama Vision generates rich Vietnamese captions per image, keep batch small (3) to stay well under 60s
   const maxBatch = useOllamaVisionCaption ? 3 : useVoyageMultimodal ? 16 : 6;
@@ -863,8 +871,9 @@ export async function analyzeAndIndexMediaBatch(
 
     const inputs = loadedItems.map(({ file, media, caption }) => {
       const cleanMime = media ? media.mimeType.split(";")[0].trim().toLowerCase() : "";
-      const docText = caption
-        ? buildFileDocumentText({ ...file, previewContent: caption })
+      const bestCaption = caption || existingExcerpts.get(file.id) || null;
+      const docText = bestCaption
+        ? buildFileDocumentText({ ...file, previewContent: bestCaption })
         : buildFileDocumentText(file);
       if (media && ALLOWED_IMAGE_MIMES.has(cleanMime)) {
         return {
@@ -928,21 +937,24 @@ export async function analyzeAndIndexMediaBatch(
       upserted = await supabaseStore.upsertDriveEmbeddings(
         userEmail,
         embedModelKey,
-        loadedItems.map(({ file, media, caption }, i) => ({
-          fileId: file.id,
-          modifiedTime: file.modifiedTime,
-          name: file.name,
-          mimeType: file.mimeType,
-          size: file.size,
-          starred: file.starred,
-          trashed: file.trashed,
-          contentExcerpt: caption
-            ? caption
-            : media
-              ? `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`
-              : `[Voyage Multimodal Text Vector]`,
-          embedding: vectors[i],
-        }))
+        loadedItems.map(({ file, media, caption }, i) => {
+          const preserved = caption || existingExcerpts.get(file.id);
+          return {
+            fileId: file.id,
+            modifiedTime: file.modifiedTime,
+            name: file.name,
+            mimeType: file.mimeType,
+            size: file.size,
+            starred: file.starred,
+            trashed: file.trashed,
+            contentExcerpt: preserved
+              ? preserved
+              : media
+                ? `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`
+                : `[Voyage Multimodal Text Vector]`,
+            embedding: vectors[i],
+          };
+        })
       );
     }
 

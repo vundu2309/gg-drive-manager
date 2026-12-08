@@ -235,12 +235,16 @@ export const supabaseStore = {
       .select("file_id, content_excerpt")
       .eq("user_email", normalizeEmail(email))
       .not("content_excerpt", "is", null)
-      .neq("content_excerpt", "");
+      .neq("content_excerpt", "")
+      .not("content_excerpt", "like", "[Voyage Multimodal%");
 
     if (error || !data) return map;
     for (const row of data) {
-      if (row.content_excerpt && !map.has(String(row.file_id))) {
-        map.set(String(row.file_id), String(row.content_excerpt));
+      const text = String(row.content_excerpt || "").trim();
+      if (!text) continue;
+      const existing = map.get(String(row.file_id));
+      if (!existing || text.length > existing.length) {
+        map.set(String(row.file_id), text);
       }
     }
     return map;
