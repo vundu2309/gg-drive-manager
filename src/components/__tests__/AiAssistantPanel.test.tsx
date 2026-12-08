@@ -124,13 +124,16 @@ describe("AiAssistantPanel (Streaming Tool-Calling Agent)", () => {
             output: {
               totalScanned: 240,
               usedPgVector: true,
-              count: 1,
-              files: [{ ...googleDriveFiles[0], similarity: 94 }],
+              count: 2,
+              files: [
+                { ...googleDriveFiles[0], similarity: 94 },
+                { ...googleDriveFiles[1], similarity: 45 },
+              ],
             },
           },
           {
             type: "text",
-            text: "Tìm thấy 1 dự án React của bạn.",
+            text: "Tìm thấy 1 dự án React của bạn: music-player-react.rar.",
           },
         ],
       },
@@ -148,10 +151,13 @@ describe("AiAssistantPanel (Streaming Tool-Calling Agent)", () => {
       />
     );
 
-    expect(screen.getByText("Tìm thấy 1 dự án React của bạn.")).toBeInTheDocument();
+    expect(screen.getByText(/Tìm thấy 1 dự án React của bạn/i)).toBeInTheDocument();
     expect(screen.getByText(/quét 240 tệp/i)).toBeInTheDocument();
+    // Only the LLM-confirmed file card is shown; unconfirmed candidate fish-clip.mp4 stays hidden in collapsed pill
+    expect(screen.queryByText("fish-clip.mp4")).not.toBeInTheDocument();
 
-    await user.click(screen.getByText("music-player-react.rar"));
+    const fileButtons = screen.getAllByText("music-player-react.rar");
+    await user.click(fileButtons[fileButtons.length - 1]);
     expect(onSelectMatch).toHaveBeenCalledTimes(1);
 
     const input = screen.getByPlaceholderText(/Hỏi AI tìm tệp/i);

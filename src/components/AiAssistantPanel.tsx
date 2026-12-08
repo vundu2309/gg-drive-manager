@@ -11,6 +11,7 @@ import {
 import {
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   Database,
   Film,
@@ -207,6 +208,7 @@ export function AiAssistantPanel({
   const [syncingIndex, setSyncingIndex] = useState(false);
   const [analyzingMedia, setAnalyzingMedia] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const stopAnalyzeRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -540,10 +542,59 @@ export function AiAssistantPanel({
               );
             }
 
-            // Assistant message: render streaming text parts & tool-call parts
+            // Assistant message: render compact tool steps, formatted answer, and ONLY verified matching file cards
+            const assistantParts = message.parts || [];
+            const fullAssistantText = assistantParts
+              .filter(
+                (p): p is { type: "text"; text: string } => p.type === "text"
+              )
+              .map((p) => p.text)
+              .join("\n")
+              .toLowerCase();
+
+            const allCandidateFiles: Array<
+              DriveItem & { similarity?: number; cachedExcerpt?: string }
+            > = [];
+            const seenCandidateIds = new Set<string>();
+            let hasInspectedFile = false;
+
+            for (const part of assistantParts) {
+              if (!isToolUIPart(part) || part.state !== "output-available") continue;
+              const tName = getToolName(part);
+              if (tName === "inspect_file_content") hasInspectedFile = true;
+              const out = part.output as Record<string, unknown> | undefined;
+              if (tName === "search_drive_files" && Array.isArray(out?.files)) {
+                for (const f of out.files as Array<
+                  DriveItem & { similarity?: number; cachedExcerpt?: string }
+                >) {
+                  if (!seenCandidateIds.has(f.id)) {
+                    seenCandidateIds.add(f.id);
+                    allCandidateFiles.push(f);
+                  }
+                }
+              }
+            }
+
+            // Show ONLY files that the LLM actually confirmed in its text answer (eliminates unverified raw candidates!)
+            const citedFiles = allCandidateFiles.filter((f) => {
+              const lowerName = f.name.toLowerCase();
+              const stem = lowerName.replace(/\.[^.]+$/, "");
+              return (
+                fullAssistantText.includes(lowerName) ||
+                (stem.length >= 4 && fullAssistantText.includes(stem))
+              );
+            });
+
+            const finalVerifiedFiles =
+              citedFiles.length > 0
+                ? citedFiles
+                : hasInspectedFile
+                  ? []
+                  : allCandidateFiles;
+
             return (
               <div key={message.id} className="space-y-2">
-                {(message.parts || []).map((part, idx) => {
+                {assistantParts.map((part, idx) => {
                   if (part.type === "text" && part.text.trim()) {
                     return (
                       <div
@@ -589,71 +640,70 @@ export function AiAssistantPanel({
 
                     const output = part.output as Record<string, unknown> | undefined;
 
-                    // Render clickable file cards when search_drive_files returns files
-                    if (
-                      tName === "search_drive_files" &&
-                      output &&
-                      Array.isArray(output.files) &&
-                      output.files.length > 0
-                    ) {
-                      const matchedFiles = output.files as Array<
-                        DriveItem & { similarity?: number; cachedExcerpt?: string }
-                      >;
+                    // Render search_drive_files as a compact collapsible step pill (raw candidates stay tucked away)
+                    if (tName === "search_drive_files" && output) {
+                      const matchedFiles = Array.isArray(output.files)
+                        ? (output.files as Array<
+                            DriveItem & {
+                              similarity?: number;
+                              cachedExcerpt?: string;
+                            }
+                          >)
+                        : [];
+                      const toggleKey = `${message.id}-${idx}`;
+                      const isExpanded = Boolean(expandedToolIds[toggleKey]);
+
                       return (
-                        <div
-                          key={idx}
-                          className="space-y-1.5 rounded-xl border border-[#E7E6E2] bg-white p-2.5"
-                        >
-                          <div className="flex items-center justify-between px-1 text-[11px] text-[#71717A]">
-                            <span className="flex items-center gap-1 font-medium text-[#52525B]">
-                              <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                              Tìm thấy {matchedFiles.length} tệp (quét{" "}
-                              {String(output.totalScanned ?? matchedFiles.length)} tệp)
+                        <div key={idx} className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedToolIds((prev) => ({
+                                ...prev,
+                                [toggleKey]: !prev[toggleKey],
+                              }))
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E7E6E2] bg-white px-2.5 py-1 text-[11.5px] text-[#52525B] transition-colors hover:bg-[#FAF9F7]"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                            <span>
+                              Đã rà soát {matchedFiles.length} ứng viên (quét{" "}
+                              {String(output.totalScanned ?? matchedFiles.length)}{" "}
+                              tệp)
                             </span>
                             {Boolean(output.usedPgVector) && (
                               <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700">
                                 pgvector
                               </span>
                             )}
-                          </div>
-                          {matchedFiles.map((item) => (
-                            <button
-                              key={item.id}
-                              type="button"
-                              onClick={() => onSelectMatch(item)}
-                              className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[#F2F1ED] bg-[#FAF9F7] p-2 text-left transition-[border-color,background-color] duration-150 hover:border-blue-300 hover:bg-blue-50/40"
-                            >
-                              <div className="flex min-w-0 items-center gap-2.5">
-                                <FileIcon item={item} size="sm" />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
-                                      {item.name}
-                                    </span>
-                                    {typeof item.similarity === "number" &&
-                                      item.similarity > 0 && (
-                                        <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-indigo-700">
-                                          {item.similarity}%
-                                        </span>
-                                      )}
-                                  </div>
-                                  {item.cachedExcerpt && (
-                                    <p className="mt-0.5 truncate text-[11px] text-[#71717A]">
-                                      {item.cachedExcerpt}
-                                    </p>
-                                  )}
-                                </div>
-                              </div>
-                              <div className="shrink-0 text-right">
-                                <div className="font-mono text-[10.5px] tabular-nums text-[#71717A]">
-                                  {item.isFolder ? "Thư mục" : formatBytes(item.size)}
-                                </div>
-                                <div className="text-[10px] text-[#A1A1AA]">
-                                  {formatRelativeDate(item.modifiedTime)}
-                                </div>
-                              </div>
-                            </button>
-                          ))}
+                            {matchedFiles.length > 0 && (
+                              <ChevronDown
+                                className={`h-3 w-3 text-[#71717A] transition-transform ${
+                                  isExpanded ? "rotate-180" : ""
+                                }`}
+                              />
+                            )}
+                          </button>
+
+                          {isExpanded && matchedFiles.length > 0 && (
+                            <div className="space-y-1 rounded-xl border border-[#E7E6E2] bg-white p-2">
+                              {matchedFiles.map((item) => (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => onSelectMatch(item)}
+                                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-[#FAF9F7]"
+                                >
+                                  <span className="truncate font-medium text-[#18181B]">
+                                    {item.name}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[#71717A]">
+                                    {item.isFolder ? "Thư mục" : formatBytes(item.size)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       );
                     }
@@ -680,6 +730,53 @@ export function AiAssistantPanel({
 
                   return null;
                 })}
+
+                {/* Final Verified Matching File Cards (ONLY files confirmed by the AI!) */}
+                {finalVerifiedFiles.length > 0 && (
+                  <div className="space-y-1.5 rounded-xl border border-[#E7E6E2] bg-white p-2.5">
+                    <div className="px-1 text-[11px] font-medium text-[#52525B]">
+                      Tệp phù hợp ({finalVerifiedFiles.length})
+                    </div>
+                    {finalVerifiedFiles.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onSelectMatch(item)}
+                        className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[#F2F1ED] bg-[#FAF9F7] p-2 text-left transition-[border-color,background-color] duration-150 hover:border-blue-300 hover:bg-blue-50/40"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <FileIcon item={item} size="sm" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
+                                {item.name}
+                              </span>
+                              {typeof item.similarity === "number" &&
+                                item.similarity > 0 && (
+                                  <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-indigo-700">
+                                    {item.similarity}%
+                                  </span>
+                                )}
+                            </div>
+                            {item.cachedExcerpt && (
+                              <p className="mt-0.5 truncate text-[11px] text-[#71717A]">
+                                {item.cachedExcerpt}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="font-mono text-[10.5px] tabular-nums text-[#71717A]">
+                            {item.isFolder ? "Thư mục" : formatBytes(item.size)}
+                          </div>
+                          <div className="text-[10px] text-[#A1A1AA]">
+                            {formatRelativeDate(item.modifiedTime)}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })

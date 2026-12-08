@@ -162,8 +162,9 @@ export async function POST(request: NextRequest) {
       return cachedDriveFiles;
     }
 
-    // Track files surfaced by tools so we can persist them into Supabase history
+    // Track files surfaced by tools so we can persist only AI-verified matches into Supabase history
     let lastToolMatches: AiSearchMatch[] = [];
+    let hadInspectTool = false;
     let lastTotalScanned = 0;
     let lastUsedEmbeddings = false;
     let lastUsedPgVector = false;
@@ -287,6 +288,7 @@ Nguyên tắc làm việc:
               .describe("Câu hỏi cụ thể về nội dung tệp"),
           }),
           execute: async ({ fileId, question }) => {
+            hadInspectTool = true;
             const files = await getDriveFiles(false);
             const target = files.find((f) => f.id === fileId);
             if (!target) {
@@ -378,10 +380,24 @@ Nguyên tắc làm việc:
       onFinish: async ({ text }) => {
         if (userEmail && supabaseStore.isConfigured()) {
           const userQuery = extractLastUserText(uiMessages);
-          if (userQuery && text.trim()) {
+          const trimmedText = text.trim();
+          if (userQuery && trimmedText) {
+            const lowerAnswer = trimmedText.toLowerCase();
+            const cited = lastToolMatches.filter(
+              (f) =>
+                lowerAnswer.includes(f.name.toLowerCase()) ||
+                trimmedText.includes(f.id)
+            );
+            const verifiedItems =
+              cited.length > 0
+                ? cited
+                : hadInspectTool
+                  ? []
+                  : lastToolMatches.slice(0, 20);
+
             await supabaseStore.appendAiHistory(userEmail, {
               query: userQuery,
-              answer: text.trim(),
+              answer: trimmedText,
               interpretedIntent: userQuery,
               explanation: "",
               provider: cfg.provider,
@@ -389,7 +405,7 @@ Nguyên tắc làm việc:
               usedEmbeddings: lastUsedEmbeddings,
               usedPgVector: lastUsedPgVector,
               totalScanned: lastTotalScanned,
-              items: lastToolMatches.slice(0, 20),
+              items: verifiedItems,
             });
           }
         }
