@@ -144,16 +144,23 @@ export function AiAssistantPanel({
     const q = rawText.trim();
     if (!q) return;
 
-    // Capture previous turns & matched file IDs for multi-turn follow-up context ("các file đó")
+    // Capture last 15 turns & recent matched file IDs (last 3 turns) for rich multi-turn context
     const completedTurns = turns.filter((t) => t.response);
-    const history = completedTurns.slice(-4).map((t) => ({
+    const history = completedTurns.slice(-15).map((t) => ({
       query: t.query,
       answer: t.response?.answer || t.response?.explanation || "",
       fileIds: (t.response?.items || []).map((i) => i.id),
       fileNames: (t.response?.items || []).map((i) => i.name),
     }));
-    const lastTurn = completedTurns[completedTurns.length - 1];
-    const contextFileIds = (lastTurn?.response?.items || []).map((i) => i.id);
+    const recentFileIds: string[] = [];
+    for (const turn of completedTurns.slice(-3).reverse()) {
+      for (const item of turn.response?.items || []) {
+        if (!recentFileIds.includes(item.id) && recentFileIds.length < 15) {
+          recentFileIds.push(item.id);
+        }
+      }
+    }
+    const contextFileIds = recentFileIds;
 
     const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     onTurnsChange((prev) => [...prev, { id: turnId, query: q, loading: true }]);
@@ -416,7 +423,7 @@ export function AiAssistantPanel({
               {turn.response && (
                 <div className="space-y-2 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] p-3">
                   {turn.response.answer ? (
-                    <p className="text-[13px] leading-relaxed text-[#18181B]">
+                    <p className="whitespace-pre-line text-[13px] leading-relaxed text-[#18181B]">
                       {turn.response.answer}
                     </p>
                   ) : (

@@ -332,7 +332,7 @@ export const supabaseStore = {
     await db
       .from("drive_file_embeddings")
       .update({
-        content_excerpt: excerpt.slice(0, 3000),
+        content_excerpt: excerpt.slice(0, 12000),
         updated_at: new Date().toISOString(),
       })
       .eq("user_email", normalizeEmail(email))

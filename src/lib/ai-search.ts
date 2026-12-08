@@ -538,7 +538,7 @@ function buildRagPrompt(
     contentExcerpt:
       c.hydratedText ||
       (c.file.previewContent && !c.file.previewContent.startsWith("data:")
-        ? c.file.previewContent.slice(0, 1200)
+        ? c.file.previewContent.slice(0, 8000)
         : ""),
     ...(usedEmbeddings
       ? { vectorSimilarityPct: Math.round(c.similarity * 100) }
@@ -548,10 +548,10 @@ function buildRagPrompt(
   const historySection =
     history.length > 0
       ? `\nLịch sử hội thoại gần nhất:\n${history
-          .slice(-4)
+          .slice(-15)
           .map(
             (h, idx) =>
-              `- Lượt ${idx + 1}: Người dùng hỏi "${h.query}" -> AI trả lời: "${h.answer || ""}" (Các tệp đã nhắc tới: ${(h.fileNames || []).join(", ")})`
+              `- Lượt ${idx + 1}: Người dùng hỏi "${h.query}" -> AI trả lời: "${(h.answer || "").slice(0, 800)}" (Các tệp đã nhắc tới: ${(h.fileNames || []).join(", ")})`
           )
           .join("\n")}\n`
       : "";
@@ -597,8 +597,8 @@ ${countRule}
 
 Trả về JSON hợp lệ theo đúng schema sau (không bọc markdown):
 {
-  "answer": "Câu trả lời trực tiếp, rõ ràng bằng tiếng Việt (tóm tắt nội dung từng tệp nếu người dùng hỏi về nội dung)",
-  "interpretedIntent": "Tóm tắt ngắn gọn ý định AI hiểu (tiếng Việt, tối đa 14 từ)",
+  "answer": "Câu trả lời chi tiết, rõ ràng, có cấu trúc gạch đầu dòng (\\n) khi phân tích nhiều tệp hoặc nội dung dài bằng tiếng Việt",
+  "interpretedIntent": "Tóm tắt ngắn gọn ý định AI hiểu (tiếng Việt, tối đa 16 từ)",
   "explanation": "1 câu giải thích ngắn gọn (tiếng Việt)",
   "matches": [
     {
@@ -829,11 +829,11 @@ export async function runRealAiSearch(
   pushUnique(priorityEntries);
   pushUnique(ranked);
 
-  // Hydrate real content (text/code/Docs) & Vision images for context files (or top 4 relevant files)
+  // Hydrate real content (text/code/Docs) & multimodal media for context files (or top relevant files)
   const filesToInspect =
     contextRanked.length > 0
-      ? contextRanked.slice(0, 6).map((c) => c.file)
-      : mergedCandidates.slice(0, 4).map((c) => c.file);
+      ? contextRanked.slice(0, 10).map((c) => c.file)
+      : mergedCandidates.slice(0, 8).map((c) => c.file);
 
   const hydratedTextMap = new Map<string, string>(cachedExcerpts);
   const attachedMedia: HydratedMediaPart[] = [];
@@ -872,7 +872,7 @@ export async function runRealAiSearch(
         }
         return m.startsWith("image/") || m.startsWith("video/");
       })
-      .slice(0, 4);
+      .slice(0, 6);
 
     // Track total inline bytes so Gemini request stays fast and under inline payload limits (~18MB)
     let totalInlineBytes = 0;

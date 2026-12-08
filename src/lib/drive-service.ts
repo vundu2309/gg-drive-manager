@@ -337,7 +337,7 @@ export const driveService = {
   async readFileContentForAi(item: DriveItem): Promise<string | null> {
     if (item.isFolder) return null;
     if (item.previewContent && !item.previewContent.startsWith("data:")) {
-      return item.previewContent.slice(0, 3000);
+      return item.previewContent.slice(0, 12000);
     }
 
     const drive = await getDriveClient();
@@ -361,7 +361,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
-          .slice(0, 3000);
+          .slice(0, 12000);
       }
 
       if (mime === "application/vnd.google-apps.spreadsheet") {
@@ -371,17 +371,17 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
-          .slice(0, 3000);
+          .slice(0, 12000);
       }
 
-      if (isTextLike && item.size > 0 && item.size <= 300_000) {
+      if (isTextLike && item.size > 0 && item.size <= 1_000_000) {
         const res = await drive.files.get(
           { fileId: item.id, alt: "media" },
           { responseType: "arraybuffer" }
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
-          .slice(0, 3000);
+          .slice(0, 12000);
       }
     } catch {
       return null;
