@@ -178,7 +178,7 @@ export async function POST(request: NextRequest) {
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 
 Nguyên tắc làm việc:
-1. Luôn trả lời tự nhiên, ngắn gọn nhưng đầy đủ bằng tiếng Việt (hỗ trợ gạch đầu dòng rõ ràng).
+1. Luôn trả lời tự nhiên, gọn gàng bằng tiếng Việt (dùng gạch đầu dòng rõ ràng, KHÔNG in mã ID nội bộ dài như \`(id: 13dXq...)\` ra cho người dùng đọc).
 2. Khi người dùng hỏi về tệp trên Drive, HÃY DÙNG ĐÚNG TOOL thay vì đoán:
    - \`search_drive_files\`: tìm tệp theo ngữ nghĩa (pgvector), lọc loại file (video, image, pdf, doc, spreadsheet, archive, folder), sắp xếp (newest, largest, smallest, oldest) và **đúng số lượng \`limit\`** người dùng yêu cầu.
    - \`inspect_file_content\`: đọc nội dung THỰC TẾ bên trong 1 tệp cụ thể (mã nguồn, Google Docs/Sheets, ảnh, video ≤ 15MB, thumbnail video lớn, PDF) bằng \`fileId\`. Khi người dùng hỏi "nội dung của file đó là gì?" hoặc tìm video theo nội dung mà tên file là mã ngẫu nhiên (như Uo71.mp4), hãy gọi \`inspect_file_content\` trên các ứng viên phù hợp!

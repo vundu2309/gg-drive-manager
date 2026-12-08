@@ -141,6 +141,55 @@ function historyToUiMessages(turns: AiChatTurn[]): UIMessage[] {
   return list;
 }
 
+function renderInlineFormatted(text: string) {
+  // Safely render **bold** and `code` tokens without dangerouslySetInnerHTML
+  const segments = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return segments.map((seg, i) => {
+    if (seg.startsWith("**") && seg.endsWith("**") && seg.length > 4) {
+      return (
+        <strong key={i} className="font-semibold text-[#18181B]">
+          {seg.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (seg.startsWith("`") && seg.endsWith("`") && seg.length > 2) {
+      return (
+        <code
+          key={i}
+          className="rounded bg-black/[0.06] px-1 py-0.5 font-mono text-[12px] text-[#18181B]"
+        >
+          {seg.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={i}>{seg}</span>;
+  });
+}
+
+function FormattedAiText({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <div className="space-y-1.5 text-[13px] leading-relaxed text-[#18181B]">
+      {lines.map((line, idx) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={idx} className="h-1" />;
+        const bulletMatch = trimmed.match(/^[-•*]\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={idx} className="flex items-start gap-2 pl-1">
+              <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-[#71717A]" />
+              <div className="min-w-0 flex-1">
+                {renderInlineFormatted(bulletMatch[1])}
+              </div>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineFormatted(trimmed)}</p>;
+      })}
+    </div>
+  );
+}
+
 export function AiAssistantPanel({
   open,
   onClose,
@@ -501,9 +550,7 @@ export function AiAssistantPanel({
                         key={idx}
                         className="rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5"
                       >
-                        <p className="whitespace-pre-line text-[13px] leading-relaxed text-[#18181B]">
-                          {part.text}
-                        </p>
+                        <FormattedAiText text={part.text} />
                       </div>
                     );
                   }
