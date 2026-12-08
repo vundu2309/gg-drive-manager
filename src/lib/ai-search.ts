@@ -784,13 +784,15 @@ export async function analyzeAndIndexMediaBatch(
   userEmail: string,
   files: DriveItem[],
   mediaLoader: (item: DriveItem) => Promise<LoadedMediaForAi | null>,
-  batchSize = 4
+  batchSize = 4,
+  skipFileIds: string[] = []
 ): Promise<{
   totalMedia: number;
   alreadyCaptioned: number;
   analyzedNow: number;
   remaining: number;
   analyzedNames: string[];
+  processedIds: string[];
   mode?: "voyage-multimodal" | "llm-caption";
   rateLimited?: boolean;
   error?: string;
@@ -830,10 +832,14 @@ export async function analyzeAndIndexMediaBatch(
     ),
     supabaseStore.getExistingExcerptsMap(userEmail),
   ]);
-  const pending = mediaFiles.filter((f) => !captionedSet.has(f.id));
+  const skipSet = new Set(skipFileIds);
+  const pending = mediaFiles.filter(
+    (f) => !captionedSet.has(f.id) && !skipSet.has(f.id)
+  );
   // When Ollama Vision generates rich Vietnamese captions per image, keep batch small (3) to stay well under 60s
   const maxBatch = useOllamaVisionCaption ? 3 : useVoyageMultimodal ? 16 : 6;
   const batch = pending.slice(0, Math.max(1, Math.min(batchSize, maxBatch)));
+  const batchIds = batch.map((f) => f.id);
 
   // Fast, direct visual vector path: Voyage Multimodal 3.5 (and optionally enriched with Ollama Vision Vietnamese captions!)
   if (useVoyageMultimodal) {
@@ -874,7 +880,26 @@ export async function analyzeAndIndexMediaBatch(
         analyzedNow: 0,
         remaining: 0,
         analyzedNames: [],
+        processedIds: batchIds,
         mode: "voyage-multimodal",
+      };
+    }
+
+    if (
+      useOllamaVisionCaption &&
+      loadedItems.some((x) => x.media?.mimeType.startsWith("image/")) &&
+      loadedItems.every((x) => !x.caption)
+    ) {
+      return {
+        totalMedia: mediaFiles.length,
+        alreadyCaptioned: mediaFiles.length - pending.length,
+        analyzedNow: 0,
+        remaining: pending.length,
+        analyzedNames: [],
+        processedIds: [],
+        mode: "voyage-multimodal",
+        error:
+          "Ollama Vision không phản hồi (kiểm tra Ollama & ngrok đang chạy).",
       };
     }
 
@@ -933,6 +958,7 @@ export async function analyzeAndIndexMediaBatch(
         analyzedNow: 0,
         remaining: pending.length,
         analyzedNames: [],
+        processedIds: [],
         mode: "voyage-multimodal",
         rateLimited:
           res.status === 429 ||
@@ -984,6 +1010,7 @@ export async function analyzeAndIndexMediaBatch(
       analyzedNow: upserted,
       remaining: Math.max(0, pending.length - batch.length),
       analyzedNames: loadedItems.map((r) => r.file.name),
+      processedIds: batchIds,
       mode: "voyage-multimodal",
     };
   }
@@ -1030,6 +1057,7 @@ export async function analyzeAndIndexMediaBatch(
     analyzedNow: captionedRows.length,
     remaining: Math.max(0, pending.length - batch.length),
     analyzedNames: captionedRows.map((r) => r.file.name),
+    processedIds: batchIds,
     mode: "llm-caption",
   };
 }

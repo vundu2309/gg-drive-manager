@@ -389,12 +389,17 @@ export function AiAssistantPanel({
       setSyncNotice("Bước 2/2 · Đang quét vector hình ảnh & video...");
 
       let stage2Loops = 0;
+      let noProgressStreak = 0;
+      const skippedIds = new Set<string>();
       while (!stopSyncRef.current && stage2Loops < 200) {
         stage2Loops++;
         const res = await fetch("/api/ai/analyze-media", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batchSize: 16 }),
+          body: JSON.stringify({
+            batchSize: 16,
+            skipFileIds: Array.from(skippedIds),
+          }),
         });
         const data = await res.json();
 
@@ -420,8 +425,20 @@ export function AiAssistantPanel({
           return;
         }
 
-        const doneCount =
-          Number(data.alreadyCaptioned || 0) + Number(data.analyzedNow || 0);
+        if (Array.isArray(data.processedIds)) {
+          for (const id of data.processedIds) {
+            if (typeof id === "string") skippedIds.add(id);
+          }
+        }
+
+        const analyzedNow = Number(data.analyzedNow || 0);
+        if (analyzedNow === 0) {
+          noProgressStreak++;
+        } else {
+          noProgressStreak = 0;
+        }
+
+        const doneCount = Number(data.alreadyCaptioned || 0) + analyzedNow;
         const totalMedia = Number(data.totalMedia || 0);
         const totalPct =
           totalMedia > 0
@@ -434,8 +451,8 @@ export function AiAssistantPanel({
             ? "Voyage Multimodal 3.5"
             : "AI Vision/Video";
 
-        if (data.remaining === 0) {
-          setSyncProgress(100);
+        if (data.remaining === 0 || noProgressStreak >= 2) {
+          setSyncProgress(data.remaining === 0 ? 100 : totalPct);
           setSyncNotice(
             `Hoàn tất (${engineLabel}): ${readyFilesCount}/${totalFilesCount} tệp & ${doneCount}/${totalMedia} ảnh/video đã sẵn sàng trong pgvector.`
           );

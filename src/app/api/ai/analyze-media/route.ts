@@ -29,9 +29,13 @@ export async function POST(request: NextRequest) {
 
     const body = (await request.json().catch(() => ({}))) as {
       batchSize?: number;
+      skipFileIds?: string[];
     };
     const batchSize =
       typeof body.batchSize === "number" ? body.batchSize : 4;
+    const skipFileIds = Array.isArray(body.skipFileIds)
+      ? body.skipFileIds.filter((id): id is string => typeof id === "string")
+      : [];
 
     const cfg = await getResolvedAiConfig(userEmail);
     const useVoyageMultimodal = Boolean(
@@ -49,7 +53,8 @@ export async function POST(request: NextRequest) {
       userEmail,
       files,
       (item) => driveService.readMediaForAi(item, { preferVideoThumbnail }),
-      batchSize
+      batchSize,
+      skipFileIds
     );
 
     if (stats.error) {
