@@ -1,0 +1,62 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getStoredGoogleSession } from "@/lib/auth";
+import { driveService } from "@/lib/drive-service";
+import { supabaseStore } from "@/lib/supabase-store";
+import {
+  AiNotConfiguredError,
+  analyzeAndIndexMediaBatch,
+} from "@/lib/ai-search";
+
+export async function POST(request: NextRequest) {
+  try {
+    const session = await getStoredGoogleSession();
+    const userEmail = session?.user?.email;
+
+    if (!userEmail) {
+      return NextResponse.json(
+        { error: "Cần đăng nhập Google Drive để quét nội dung Ảnh/Video." },
+        { status: 401 }
+      );
+    }
+
+    if (!supabaseStore.isConfigured()) {
+      return NextResponse.json(
+        { error: "Chưa cấu hình Supabase để lưu kết quả phân tích media." },
+        { status: 400 }
+      );
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      batchSize?: number;
+    };
+    const batchSize =
+      typeof body.batchSize === "number" ? body.batchSize : 4;
+
+    const files = await driveService.getSearchableFiles(false);
+    const stats = await analyzeAndIndexMediaBatch(
+      userEmail,
+      files,
+      (item) => driveService.readMediaForAi(item),
+      batchSize
+    );
+
+    return NextResponse.json(stats);
+  } catch (err) {
+    if (err instanceof AiNotConfiguredError) {
+      return NextResponse.json(
+        { code: "AI_NOT_CONFIGURED", error: err.message },
+        { status: 400 }
+      );
+    }
+    console.error("POST /api/ai/analyze-media error:", err);
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Không thể phân tích nội dung Ảnh/Video.",
+      },
+      { status: 500 }
+    );
+  }
+}

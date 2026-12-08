@@ -224,6 +224,29 @@ export const supabaseStore = {
     return map;
   },
 
+  async getCaptionedFileIds(
+    email: string,
+    embedModel: string
+  ): Promise<Set<string>> {
+    const set = new Set<string>();
+    const db = getSupabaseAdmin();
+    if (!db || !email) return set;
+
+    const { data, error } = await db
+      .from("drive_file_embeddings")
+      .select("file_id")
+      .eq("user_email", normalizeEmail(email))
+      .eq("embed_model", embedModel)
+      .not("content_excerpt", "is", null)
+      .neq("content_excerpt", "");
+
+    if (error || !data) return set;
+    for (const row of data) {
+      set.add(String(row.file_id));
+    }
+    return set;
+  },
+
   async upsertDriveEmbeddings(
     email: string,
     embedModel: string,

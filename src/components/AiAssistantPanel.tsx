@@ -5,11 +5,13 @@ import {
   ArrowRight,
   Cpu,
   Database,
+  Film,
   Loader2,
   RotateCcw,
   SendHorizontal,
   Settings2,
   Sparkles,
+  Square,
   X,
 } from "lucide-react";
 import { FileIcon } from "@/components/FileIcon";
@@ -110,8 +112,57 @@ export function AiAssistantPanel({
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
   const [syncingIndex, setSyncingIndex] = useState(false);
+  const [analyzingMedia, setAnalyzingMedia] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const stopAnalyzeRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  async function handleAnalyzeMedia() {
+    if (analyzingMedia) {
+      stopAnalyzeRef.current = true;
+      return;
+    }
+
+    setAnalyzingMedia(true);
+    stopAnalyzeRef.current = false;
+    setSyncNotice("Đang khởi động Gemini quét nội dung Ảnh & Video...");
+
+    try {
+      let loops = 0;
+      while (!stopAnalyzeRef.current && loops < 25) {
+        loops++;
+        const res = await fetch("/api/ai/analyze-media", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ batchSize: 4 }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setSyncNotice(data.error || "Không thể quét nội dung Ảnh/Video.");
+          break;
+        }
+
+        const doneCount = data.alreadyCaptioned + data.analyzedNow;
+        if (data.remaining === 0 || data.analyzedNow === 0) {
+          setSyncNotice(
+            `Hoàn tất: AI đã hiểu nội dung ${doneCount}/${data.totalMedia} ảnh & video (đã lưu vào pgvector).`
+          );
+          break;
+        }
+
+        setSyncNotice(
+          `Đang quét AI Vision/Video: ${doneCount}/${data.totalMedia} (còn ${data.remaining})...`
+        );
+      }
+      if (stopAnalyzeRef.current) {
+        setSyncNotice("Đã tạm dừng quét (tiến độ đã lưu vào Supabase, bấm lại để quét tiếp).");
+      }
+    } catch {
+      setSyncNotice("Lỗi kết nối khi quét nội dung Ảnh/Video.");
+    } finally {
+      setAnalyzingMedia(false);
+    }
+  }
 
   async function handleSyncVectorIndex() {
     setSyncingIndex(true);
@@ -144,23 +195,17 @@ export function AiAssistantPanel({
     const q = rawText.trim();
     if (!q) return;
 
-    // Capture last 15 turns & recent matched file IDs (last 3 turns) for rich multi-turn context
+    // Capture last 12 turns for chat memory, but ONLY pin contextFileIds from the immediately preceding turn
+    // so an unrelated older turn (e.g. cat memes) never pollutes a fresh topic (e.g. fish videos).
     const completedTurns = turns.filter((t) => t.response);
-    const history = completedTurns.slice(-15).map((t) => ({
+    const history = completedTurns.slice(-12).map((t) => ({
       query: t.query,
       answer: t.response?.answer || t.response?.explanation || "",
       fileIds: (t.response?.items || []).map((i) => i.id),
       fileNames: (t.response?.items || []).map((i) => i.name),
     }));
-    const recentFileIds: string[] = [];
-    for (const turn of completedTurns.slice(-3).reverse()) {
-      for (const item of turn.response?.items || []) {
-        if (!recentFileIds.includes(item.id) && recentFileIds.length < 15) {
-          recentFileIds.push(item.id);
-        }
-      }
-    }
-    const contextFileIds = recentFileIds;
+    const lastTurn = completedTurns[completedTurns.length - 1];
+    const contextFileIds = (lastTurn?.response?.items || []).map((i) => i.id);
 
     const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     onTurnsChange((prev) => [...prev, { id: turnId, query: q, loading: true }]);
@@ -276,20 +321,43 @@ export function AiAssistantPanel({
 
         <div className="flex items-center gap-1">
           {mode === "google" && aiConfig?.configured && (
-            <button
-              type="button"
-              onClick={handleSyncVectorIndex}
-              disabled={syncingIndex}
-              title="Đồng bộ toàn bộ Vector Index lên Supabase pgvector"
-              aria-label="Đồng bộ AI Vector Index"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B] disabled:opacity-50"
-            >
-              {syncingIndex ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-              ) : (
-                <Database className="h-3.5 w-3.5" />
-              )}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={handleAnalyzeMedia}
+                title={
+                  analyzingMedia
+                    ? "Dừng quét nội dung Ảnh/Video"
+                    : "Dùng Gemini xem & lưu mô tả nội dung Ảnh/Video vào pgvector"
+                }
+                aria-label="Quét nội dung Ảnh và Video bằng AI"
+                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                  analyzingMedia
+                    ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100"
+                    : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                }`}
+              >
+                {analyzingMedia ? (
+                  <Square className="h-3.5 w-3.5 fill-indigo-600" />
+                ) : (
+                  <Film className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handleSyncVectorIndex}
+                disabled={syncingIndex}
+                title="Đồng bộ toàn bộ Vector Index lên Supabase pgvector"
+                aria-label="Đồng bộ AI Vector Index"
+                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B] disabled:opacity-50"
+              >
+                {syncingIndex ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                ) : (
+                  <Database className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
           )}
           {turns.length > 0 && (
             <button

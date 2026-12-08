@@ -405,6 +405,173 @@ export async function syncDriveEmbeddingsIndex(
   };
 }
 
+async function captionMediaWithAi(
+  item: DriveItem,
+  media: LoadedMediaForAi,
+  cfg: ResolvedAiConfig
+): Promise<string | null> {
+  const kindPrompt =
+    media.kind === "video"
+      ? "Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả ngắn gọn trong 2-3 câu bằng tiếng Việt: đối tượng chính, hành động, bối cảnh, màu sắc và nội dung nổi bật để phục vụ tìm kiếm sau này."
+      : media.kind === "video-thumbnail"
+        ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả ngắn gọn trong 2 câu bằng tiếng Việt bối cảnh, đối tượng và nội dung hiển thị để phục vụ tìm kiếm."
+        : "Hãy mô tả ngắn gọn hình ảnh này trong 2-3 câu bằng tiếng Việt: đối tượng chính, bối cảnh, chữ xuất hiện trong ảnh (nếu có) và chủ đề để phục vụ tìm kiếm.";
+
+  try {
+    if (cfg.provider === "gemini") {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: `Tên tệp: "${item.name}". ${kindPrompt}` },
+                  {
+                    inlineData: {
+                      mimeType: media.mimeType,
+                      data: media.base64,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.2, maxOutputTokens: 256 },
+          }),
+        }
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      const text: string =
+        data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      return text.trim() || null;
+    }
+
+    if (cfg.provider === "openai" && media.mimeType.startsWith("image/")) {
+      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.openAiApiKey}`,
+        },
+        body: JSON.stringify({
+          model: cfg.openAiModel,
+          max_tokens: 220,
+          temperature: 0.2,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: `Tên tệp: "${item.name}". ${kindPrompt}` },
+                {
+                  type: "image_url",
+                  image_url: {
+                    url: `data:${media.mimeType};base64,${media.base64}`,
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const text: string = data?.choices?.[0]?.message?.content || "";
+      return text.trim() || null;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+export async function analyzeAndIndexMediaBatch(
+  userEmail: string,
+  files: DriveItem[],
+  mediaLoader: (item: DriveItem) => Promise<LoadedMediaForAi | null>,
+  batchSize = 4
+): Promise<{
+  totalMedia: number;
+  alreadyCaptioned: number;
+  analyzedNow: number;
+  remaining: number;
+  analyzedNames: string[];
+}> {
+  const cfg = await getResolvedAiConfig(userEmail);
+  const supportsMultimodal =
+    (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
+    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey));
+
+  if (!supportsMultimodal) {
+    throw new AiNotConfiguredError(
+      "Tính năng quét nội dung Ảnh/Video cần Gemini API hoặc OpenAI API."
+    );
+  }
+
+  const embedModelKey = getEmbedModelKey(cfg);
+  const mediaFiles = files.filter((f) => {
+    if (f.isFolder || f.trashed) return false;
+    const m = f.mimeType.toLowerCase();
+    return (
+      (m.startsWith("image/") && m !== "image/svg+xml") || m.startsWith("video/")
+    );
+  });
+
+  const captionedSet = await supabaseStore.getCaptionedFileIds(
+    userEmail,
+    embedModelKey
+  );
+  const pending = mediaFiles.filter((f) => !captionedSet.has(f.id));
+  const batch = pending.slice(0, Math.max(1, Math.min(batchSize, 6)));
+
+  const captionedRows: Array<{ file: DriveItem; caption: string }> = [];
+
+  for (const file of batch) {
+    const media = await mediaLoader(file);
+    if (!media) continue;
+    const caption = await captionMediaWithAi(file, media, cfg);
+    if (caption) {
+      captionedRows.push({ file, caption });
+    }
+  }
+
+  if (captionedRows.length > 0) {
+    const textsToEmbed = captionedRows.map(({ file, caption }) =>
+      buildFileDocumentText({ ...file, previewContent: caption })
+    );
+    const vectors = await computeEmbeddings(textsToEmbed, cfg);
+
+    if (vectors && vectors.length === captionedRows.length) {
+      await supabaseStore.upsertDriveEmbeddings(
+        userEmail,
+        embedModelKey,
+        captionedRows.map(({ file, caption }, i) => ({
+          fileId: file.id,
+          modifiedTime: file.modifiedTime,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          starred: file.starred,
+          trashed: file.trashed,
+          contentExcerpt: caption,
+          embedding: vectors[i],
+        }))
+      );
+    }
+  }
+
+  return {
+    totalMedia: mediaFiles.length,
+    alreadyCaptioned: mediaFiles.length - pending.length,
+    analyzedNow: captionedRows.length,
+    remaining: Math.max(0, pending.length - batch.length),
+    analyzedNames: captionedRows.map((r) => r.file.name),
+  };
+}
+
 interface LlmRagOutput {
   answer?: string;
   interpretedIntent?: string;
@@ -591,8 +758,8 @@ Danh sách tệp ứng viên (các tệp có \`isFromPreviousTurn: true\` chính
 ${JSON.stringify(payload)}
 
 QUY TẮC BẮT BUỘC:
-1. Nếu người dùng hỏi nối tiếp bằng đại từ như "các file đó", "những file trên", "file này", "nội dung của chúng là gì", HÃY TẬP TRUNG TRỰC TIẾP vào các tệp có \`isFromPreviousTurn: true\` và đọc \`contentExcerpt\` / hình ảnh đính kèm để trả lời chính xác từng tệp (KHÔNG tự ý chuyển sang tệp khác không liên quan!).
-2. Nếu \`contentExcerpt\` có mã nguồn/văn bản hoặc có hình ảnh đính kèm, hãy tóm tắt nội dung THỰC TẾ bên trong vào trường \`answer\`. Nếu tệp là định dạng không đọc được nội dung (ví dụ .mp4, .rar, file nhị phân không có ảnh đính kèm), hãy nói thẳng rằng hiện chỉ có metadata của tệp đó.
+1. Nếu người dùng hỏi nối tiếp bằng đại từ như "các file đó", "những file trên", "file này", "nội dung của chúng là gì", HÃY TẬP TRUNG TRỰC TIẾP vào các tệp có \`isFromPreviousTurn: true\` và đọc \`contentExcerpt\` / nội dung đa phương tiện đính kèm. Nếu người dùng nói "thử lại / tôi vừa thêm", hãy tìm lại theo ĐÚNG chủ đề của lượt ngay trước đó (ưu tiên tệp mới sửa nhất) — TUYỆT ĐỐI KHÔNG lấy nhầm tệp từ các chủ đề cũ hơn không liên quan!
+2. Nếu \`contentExcerpt\` có mã nguồn/văn bản hoặc có hình ảnh/video đính kèm, hãy mô tả nội dung THỰC TẾ bên trong vào trường \`answer\`. Nếu không tìm thấy tệp nào khớp chủ đề người dùng hỏi, hãy trả về \`"matches": []\` và nói rõ không tìm thấy (KHÔNG tự ý trả về tệp chủ đề khác).
 ${countRule}
 
 Trả về JSON hợp lệ theo đúng schema sau (không bọc markdown):
@@ -767,12 +934,30 @@ export async function runRealAiSearch(
         ? cfg.openAiModel
         : cfg.ollamaModel;
 
-  const constraints = extractQueryConstraints(trimmed);
-  const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(trimmed);
+  // If the user is asking to retry / re-check after uploading a new file (e.g. "thử lại đi, tôi vừa thêm đấy"),
+  // inherit the immediately preceding user query's topic/constraints and prioritize newest files!
+  const isRetryAfterUpload =
+    /(?:thử lại|thu lai|tìm lại|tim lai|kiểm tra lại|kiem tra lai|xem lại|xem lai|vừa thêm|vua them|vừa tải|vua tai|mới thêm|moi them|mới up|moi up|try again|recheck)/i.test(
+      trimmed
+    );
+  const lastHistoryQuery =
+    history.length > 0 ? history[history.length - 1].query : "";
+  const effectiveSearchQuery =
+    isRetryAfterUpload && lastHistoryQuery
+      ? `${lastHistoryQuery} (${trimmed})`
+      : trimmed;
+
+  const constraints = extractQueryConstraints(effectiveSearchQuery);
+  if (isRetryAfterUpload && !constraints.sortPreference) {
+    constraints.sortPreference = "newest";
+  }
+  const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(
+    effectiveSearchQuery
+  );
 
   // Stage 1: Real Vector Embeddings + Cosine Similarity (Supabase pgvector HNSW when available)
   const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
-    await rankByVectorSimilarity(trimmed, files, cfg, {
+    await rankByVectorSimilarity(effectiveSearchQuery, files, cfg, {
       userEmail: options.userEmail,
       includeTrash,
     });
