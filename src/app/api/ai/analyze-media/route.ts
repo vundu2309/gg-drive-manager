@@ -37,9 +37,12 @@ export async function POST(request: NextRequest) {
     const useVoyageMultimodal = Boolean(
       cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
     );
+    // Use clean JPEG video thumbnails for Voyage Multimodal, Ollama, and OpenAI
+    // (avoids MP2T/codec/size rejections from raw .TS.mp4 videos and is 10x faster)
     const preferVideoThumbnail =
-      !useVoyageMultimodal &&
-      (cfg.provider === "ollama" || cfg.provider === "openai");
+      useVoyageMultimodal ||
+      cfg.provider === "ollama" ||
+      cfg.provider === "openai";
 
     const files = await driveService.getSearchableFiles(false);
     const stats = await analyzeAndIndexMediaBatch(

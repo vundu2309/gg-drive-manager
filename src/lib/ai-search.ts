@@ -826,16 +826,29 @@ export async function analyzeAndIndexMediaBatch(
       };
     }
 
+    const ALLOWED_IMAGE_MIMES = new Set([
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+    ]);
+
     const inputs = loadedItems.map(({ file, media }) => {
-      const dataUri = `data:${media.mimeType};base64,${media.base64}`;
-      const mediaPart = media.mimeType.startsWith("video/")
-        ? { type: "video_base64", video_base64: dataUri }
-        : { type: "image_base64", image_base64: dataUri };
+      const cleanMime = media.mimeType.split(";")[0].trim().toLowerCase();
+      if (ALLOWED_IMAGE_MIMES.has(cleanMime)) {
+        return {
+          content: [
+            { type: "text", text: buildFileDocumentText(file) },
+            {
+              type: "image_base64",
+              image_base64: `data:${cleanMime};base64,${media.base64}`,
+            },
+          ],
+        };
+      }
+      // Fallback to text-only input if media MIME isn't a supported image format
       return {
-        content: [
-          { type: "text", text: buildFileDocumentText(file) },
-          mediaPart,
-        ],
+        content: [{ type: "text", text: buildFileDocumentText(file) }],
       };
     });
 
