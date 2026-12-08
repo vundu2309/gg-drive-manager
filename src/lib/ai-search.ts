@@ -572,6 +572,172 @@ export async function analyzeAndIndexMediaBatch(
   };
 }
 
+/**
+ * Helper for the Tool-Calling Agent: searches Drive using pgvector HNSW (or RAM cosine cache)
+ * plus optional deterministic type filter, sort, and exact limit.
+ */
+export async function searchDriveForAgent(params: {
+  query: string;
+  files: DriveItem[];
+  userEmail?: string;
+  fileType?: "all" | "image" | "video" | "pdf" | "doc" | "spreadsheet" | "archive" | "folder";
+  sortBy?: "relevance" | "newest" | "oldest" | "largest" | "smallest";
+  limit?: number;
+  includeTrash?: boolean;
+}): Promise<{
+  totalScanned: number;
+  usedEmbeddings: boolean;
+  usedPgVector: boolean;
+  items: Array<DriveItem & { similarity?: number; cachedExcerpt?: string }>;
+}> {
+  const {
+    query,
+    files,
+    userEmail,
+    fileType = "all",
+    sortBy = "relevance",
+    limit = 10,
+    includeTrash = false,
+  } = params;
+
+  const cfg = await getResolvedAiConfig(userEmail);
+  const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
+    await rankByVectorSimilarity(query || "files", files, cfg, {
+      userEmail,
+      includeTrash,
+    });
+
+  let filtered = ranked;
+  if (fileType && fileType !== "all") {
+    filtered = ranked.filter(({ file }) => {
+      const m = file.mimeType.toLowerCase();
+      const n = file.name.toLowerCase();
+      if (fileType === "folder") return file.isFolder;
+      if (file.isFolder) return false;
+      if (fileType === "image") return m.startsWith("image/");
+      if (fileType === "video") return m.startsWith("video/");
+      if (fileType === "pdf") return m === "application/pdf" || n.endsWith(".pdf");
+      if (fileType === "spreadsheet")
+        return m.includes("spreadsheet") || m.includes("excel") || /\.(xlsx|xls|csv)$/.test(n);
+      if (fileType === "archive")
+        return /\.(zip|rar|7z|tar|gz)$/.test(n) || m.includes("zip") || m.includes("rar");
+      if (fileType === "doc")
+        return (
+          m.startsWith("text/") ||
+          m.includes("document") ||
+          m.includes("presentation") ||
+          /\.(docx?|pptx?|md|txt|js|ts|json)$/.test(n)
+        );
+      return true;
+    });
+  }
+
+  if (sortBy === "largest") {
+    filtered = [...filtered].sort((a, b) => b.file.size - a.file.size);
+  } else if (sortBy === "smallest") {
+    filtered = [...filtered].sort((a, b) => a.file.size - b.file.size);
+  } else if (sortBy === "newest") {
+    filtered = [...filtered].sort(
+      (a, b) =>
+        new Date(b.file.modifiedTime).getTime() -
+        new Date(a.file.modifiedTime).getTime()
+    );
+  } else if (sortBy === "oldest") {
+    filtered = [...filtered].sort(
+      (a, b) =>
+        new Date(a.file.modifiedTime).getTime() -
+        new Date(b.file.modifiedTime).getTime()
+    );
+  }
+
+  const clampedLimit = Math.max(1, Math.min(limit, 50));
+  const top = filtered.slice(0, clampedLimit).map(({ file, similarity }) => ({
+    ...file,
+    previewContent: undefined,
+    similarity: usedEmbeddings ? Math.round(similarity * 100) : undefined,
+    cachedExcerpt: cachedExcerpts.get(file.id),
+  }));
+
+  return {
+    totalScanned: files.length,
+    usedEmbeddings,
+    usedPgVector,
+    items: top,
+  };
+}
+
+/**
+ * Helper for the Tool-Calling Agent: inspects a single file's real content (text/code/Docs/PDF/image/video)
+ * and caches the extracted description into Supabase pgvector when available.
+ */
+export async function inspectSingleFileForAgent(params: {
+  file: DriveItem;
+  userEmail?: string;
+  question?: string;
+  contentLoader: (item: DriveItem) => Promise<string | null>;
+  mediaLoader: (item: DriveItem) => Promise<LoadedMediaForAi | null>;
+}): Promise<{ content: string; source: string }> {
+  const { file, userEmail, question, contentLoader, mediaLoader } = params;
+  const cfg = await getResolvedAiConfig(userEmail);
+  const embedModelKey = getEmbedModelKey(cfg);
+
+  // 1. Try text/code/Google Docs/Sheets content first
+  const text = await contentLoader(file);
+  if (text) {
+    if (userEmail && supabaseStore.isConfigured()) {
+      supabaseStore
+        .updateContentExcerpt(userEmail, embedModelKey, file.id, text)
+        .catch(() => {});
+    }
+    return { content: text.slice(0, 12000), source: "text-content" };
+  }
+
+  // 2. Try multimodal media (image, video <= 15MB, video thumbnail, PDF <= 10MB)
+  const media = await mediaLoader(file);
+  if (media) {
+    const caption = await captionMediaWithAi(
+      file,
+      media,
+      cfg
+    );
+    if (caption) {
+      // Cache into pgvector with updated embedding so future searches find it immediately
+      if (userEmail && supabaseStore.isConfigured()) {
+        const vecs = await computeEmbeddings(
+          [buildFileDocumentText({ ...file, previewContent: caption })],
+          cfg
+        );
+        if (vecs && vecs[0]?.length === EMBED_DIMENSIONS) {
+          await supabaseStore.upsertDriveEmbeddings(userEmail, embedModelKey, [
+            {
+              fileId: file.id,
+              modifiedTime: file.modifiedTime,
+              name: file.name,
+              mimeType: file.mimeType,
+              size: file.size,
+              starred: file.starred,
+              trashed: file.trashed,
+              contentExcerpt: caption,
+              embedding: vecs[0],
+            },
+          ]);
+        }
+      }
+      return {
+        content: question
+          ? `Mô tả nội dung (${media.kind || "media"}): ${caption}`
+          : caption,
+        source: media.kind || "media",
+      };
+    }
+  }
+
+  return {
+    content: `Không thể đọc nội dung nhị phân của tệp "${file.name}" (${file.mimeType}, ${(file.size / (1024 * 1024)).toFixed(2)} MB). Chỉ có metadata.`,
+    source: "metadata-only",
+  };
+}
+
 interface LlmRagOutput {
   answer?: string;
   interpretedIntent?: string;

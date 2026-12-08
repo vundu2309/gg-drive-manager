@@ -48,7 +48,6 @@ import {
 } from "@/components/ActionModals";
 import { formatBytes, formatRelativeDate, getFileKindLabel } from "@/lib/format";
 import type {
-  AiSearchMatch,
   BreadcrumbItem,
   DriveItem,
   DriveSessionInfo,
@@ -163,6 +162,7 @@ export function DriveWorkspace() {
   const [selectedItem, setSelectedItem] = useState<DriveItem | null>(null);
   const [openedFromAi, setOpenedFromAi] = useState<boolean>(false);
   const [aiTurns, setAiTurns] = useState<AiChatTurn[]>([]);
+  const [aiMessageCount, setAiMessageCount] = useState<number>(0);
   const [aiExternalQuery, setAiExternalQuery] = useState<{
     id: number;
     text: string;
@@ -609,7 +609,7 @@ export function DriveWorkspace() {
     await fetchFiles();
   }
 
-  function handleAiSelectMatch(match: AiSearchMatch) {
+  function handleAiSelectMatch(match: DriveItem) {
     handleSelectFile(match, true);
   }
 
@@ -820,9 +820,9 @@ export function DriveWorkspace() {
                 }`}
               />
               <span>Trợ lý AI</span>
-              {aiTurns.length > 0 && (
+              {aiMessageCount > 0 && (
                 <span className="rounded-full bg-indigo-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white">
-                  {aiTurns.length}
+                  {aiMessageCount}
                 </span>
               )}
             </button>
@@ -1295,30 +1295,28 @@ export function DriveWorkspace() {
             )}
           </div>
 
-          {/* Desktop Docked Right Pane: AI Assistant OR File Preview */}
+          {/* Desktop Docked Right Pane: AI Assistant (kept mounted to preserve live stream) OR File Preview */}
           <div className="hidden h-full lg:block">
-            {rightPane === "ai" && (
-              <AiAssistantPanel
-                open
-                onClose={() => setRightPane("none")}
-                onSelectMatch={handleAiSelectMatch}
-                onOpenAiSettings={() => setAiSettingsOpen(true)}
-                aiConfig={session?.ai || null}
-                currentFiles={items}
-                mode={driveMode}
-                externalQuery={aiExternalQuery}
-                turns={aiTurns}
-                onTurnsChange={setAiTurns}
-                onClearHistory={handleClearAiHistory}
-              />
-            )}
+            <AiAssistantPanel
+              open={rightPane === "ai"}
+              onClose={() => setRightPane("none")}
+              onSelectMatch={handleAiSelectMatch}
+              onOpenAiSettings={() => setAiSettingsOpen(true)}
+              aiConfig={session?.ai || null}
+              currentFiles={items}
+              mode={driveMode}
+              externalQuery={aiExternalQuery}
+              hydratedHistory={aiTurns}
+              onClearHistory={handleClearAiHistory}
+              onMessageCountChange={setAiMessageCount}
+            />
             {rightPane === "preview" && (
               <FilePreviewDrawer
                 key={`${selectedItem?.id || "none"}:${safeMode ? "safe" : "open"}`}
                 item={selectedItem}
                 mode={driveMode}
                 safeMode={safeMode}
-                canReturnToAi={openedFromAi || aiTurns.length > 0}
+                canReturnToAi={openedFromAi || aiMessageCount > 0}
                 onReturnToAi={() => setRightPane("ai")}
                 onClose={() => {
                   setRightPane("none");
@@ -1355,8 +1353,9 @@ export function DriveWorkspace() {
               currentFiles={items}
               mode={driveMode}
               externalQuery={aiExternalQuery}
-              turns={aiTurns}
-              onTurnsChange={setAiTurns}
+              hydratedHistory={aiTurns}
+              onClearHistory={handleClearAiHistory}
+              onMessageCountChange={setAiMessageCount}
             />
           ) : (
             <FilePreviewDrawer
@@ -1364,7 +1363,7 @@ export function DriveWorkspace() {
               item={selectedItem}
               mode={driveMode}
               safeMode={safeMode}
-              canReturnToAi={openedFromAi || aiTurns.length > 0}
+              canReturnToAi={openedFromAi || aiMessageCount > 0}
               onReturnToAi={() => setRightPane("ai")}
               onClose={() => {
                 setRightPane("none");

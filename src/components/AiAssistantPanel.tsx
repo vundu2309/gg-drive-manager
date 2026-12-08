@@ -1,8 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useChat } from "@ai-sdk/react";
+import {
+  DefaultChatTransport,
+  getToolName,
+  isToolUIPart,
+  type UIMessage,
+} from "ai";
 import {
   ArrowRight,
+  CheckCircle2,
   Cpu,
   Database,
   Film,
@@ -18,7 +26,6 @@ import { FileIcon } from "@/components/FileIcon";
 import { formatBytes, formatRelativeDate } from "@/lib/format";
 import type {
   AiConfigPublic,
-  AiSearchMatch,
   AiSearchResponse,
   DriveItem,
 } from "@/types/drive";
@@ -26,24 +33,21 @@ import type {
 export interface AiChatTurn {
   id: string;
   query: string;
-  loading?: boolean;
-  error?: string;
-  needsConfig?: boolean;
   response?: AiSearchResponse;
 }
 
 interface AiAssistantPanelProps {
   open: boolean;
   onClose: () => void;
-  onSelectMatch: (item: AiSearchMatch) => void;
+  onSelectMatch: (item: DriveItem) => void;
   onOpenAiSettings: () => void;
   aiConfig: AiConfigPublic | null;
   currentFiles: DriveItem[];
   mode: "google" | "demo";
   externalQuery?: { id: number; text: string } | null;
-  turns: AiChatTurn[];
-  onTurnsChange: React.Dispatch<React.SetStateAction<AiChatTurn[]>>;
+  hydratedHistory?: AiChatTurn[];
   onClearHistory?: () => void;
+  onMessageCountChange?: (count: number) => void;
 }
 
 function buildDynamicPrompts(
@@ -54,47 +58,67 @@ function buildDynamicPrompts(
     return [
       "Doanh thu quý 3 là bao nhiêu?",
       "Tài liệu nào nói về kế hoạch sản phẩm Q4?",
+      "Thống kê nhanh Drive của tôi",
       "Tìm các file lớn hơn 5MB",
-      "Tôi có ảnh nào chụp chuyến đi cùng team không?",
     ];
   }
 
   const prompts: string[] = [];
   const hasImages = files.some((f) => f.mimeType.startsWith("image/"));
+  const hasVideos = files.some((f) => f.mimeType.startsWith("video/"));
   const hasArchivesOrCode = files.some((f) =>
     /\.(rar|zip|7z|tar|gz|json|ts|js|py)$/i.test(f.name)
   );
-  const hasDocs = files.some(
-    (f) =>
-      f.mimeType === "application/pdf" ||
-      f.mimeType.includes("document") ||
-      f.mimeType.includes("spreadsheet")
-  );
-  const firstNamedFile = files.find((f) => !f.isFolder);
 
-  prompts.push("Những tệp nào có dung lượng lớn nhất trên Drive của tôi?");
+  prompts.push("Thống kê nhanh số lượng tệp và 5 tệp nặng nhất trên Drive");
+  if (hasVideos) {
+    prompts.push("Tìm 5 video mới nhất và mô tả nội dung video đầu tiên");
+  }
   if (hasArchivesOrCode) {
     prompts.push("Tìm các file dự án, mã nguồn hoặc file nén (.zip/.rar)");
   }
   if (hasImages) {
-    prompts.push("Tìm các hình ảnh và tệp media gần đây");
-  }
-  if (hasDocs) {
-    prompts.push("Liệt kê các tài liệu PDF hoặc văn bản quan trọng");
-  }
-  if (prompts.length < 4 && firstNamedFile) {
-    const keyword = firstNamedFile.name
-      .replace(/\.[^.]+$/, "")
-      .split(/[-_\s]+/)[0];
-    if (keyword && keyword.length >= 3) {
-      prompts.push(`Tìm tất cả tệp liên quan đến "${keyword}"`);
-    }
+    prompts.push("Tìm 10 hình ảnh gần đây nhất");
   }
   if (prompts.length < 4) {
     prompts.push("Có tệp nào tôi đã gắn sao hoặc mới sửa gần đây không?");
   }
 
   return prompts.slice(0, 4);
+}
+
+function getToolRunningLabel(toolName: string): string {
+  switch (toolName) {
+    case "search_drive_files":
+      return "Đang tìm tệp trong Drive (pgvector)...";
+    case "inspect_file_content":
+      return "Đang đọc & phân tích nội dung tệp...";
+    case "get_drive_stats":
+      return "Đang thống kê kho Google Drive...";
+    case "analyze_media_batch":
+      return "Đang quét nội dung Ảnh/Video vào pgvector...";
+    default:
+      return `Đang chạy ${toolName}...`;
+  }
+}
+
+function historyToUiMessages(turns: AiChatTurn[]): UIMessage[] {
+  const list: UIMessage[] = [];
+  for (const t of turns) {
+    list.push({
+      id: `${t.id}-u`,
+      role: "user",
+      parts: [{ type: "text", text: t.query }],
+    });
+    if (t.response?.answer) {
+      list.push({
+        id: `${t.id}-a`,
+        role: "assistant",
+        parts: [{ type: "text", text: t.response.answer }],
+      });
+    }
+  }
+  return list;
 }
 
 export function AiAssistantPanel({
@@ -106,9 +130,9 @@ export function AiAssistantPanel({
   currentFiles,
   mode,
   externalQuery,
-  turns,
-  onTurnsChange,
+  hydratedHistory,
   onClearHistory,
+  onMessageCountChange,
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
   const [syncingIndex, setSyncingIndex] = useState(false);
@@ -116,6 +140,88 @@ export function AiAssistantPanel({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const stopAnalyzeRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const lastExternalIdRef = useRef<number>(0);
+  const hydratedOnceRef = useRef<boolean>(false);
+
+  const transport = useMemo(
+    () => new DefaultChatTransport({ api: "/api/ai/chat" }),
+    []
+  );
+
+  const { messages, sendMessage, setMessages, status, stop, error } = useChat({
+    transport,
+  });
+
+  const isStreaming = status === "streaming" || status === "submitted";
+
+  const dynamicPrompts = useMemo(
+    () => buildDynamicPrompts(currentFiles, mode),
+    [currentFiles, mode]
+  );
+
+  // Hydrate saved Supabase chat history once when loaded
+  useEffect(() => {
+    if (
+      !hydratedOnceRef.current &&
+      hydratedHistory &&
+      hydratedHistory.length > 0 &&
+      messages.length === 0
+    ) {
+      hydratedOnceRef.current = true;
+      setMessages(historyToUiMessages(hydratedHistory));
+    }
+  }, [hydratedHistory, messages.length, setMessages]);
+
+  useEffect(() => {
+    onMessageCountChange?.(
+      messages.filter((m) => m.role === "user").length
+    );
+  }, [messages, onMessageCountChange]);
+
+  // Accept query pushed from the top unified search bar
+  useEffect(() => {
+    if (
+      externalQuery &&
+      externalQuery.id !== lastExternalIdRef.current &&
+      externalQuery.text.trim()
+    ) {
+      lastExternalIdRef.current = externalQuery.id;
+      sendMessage({ text: externalQuery.text.trim() });
+    }
+  }, [externalQuery, sendMessage]);
+
+  useEffect(() => {
+    if (open) {
+      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, open, status]);
+
+  useEffect(() => {
+    if (open) {
+      setTimeout(() => inputRef.current?.focus(), 60);
+    }
+  }, [open]);
+
+  async function handleSyncVectorIndex() {
+    setSyncingIndex(true);
+    setSyncNotice(null);
+    try {
+      const res = await fetch("/api/ai/sync-index", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
+      } else {
+        setSyncNotice(
+          `pgvector: ${data.alreadyIndexed + data.newlyIndexed}/${data.totalFiles} tệp sẵn sàng (+${data.newlyIndexed} mới)`
+        );
+      }
+    } catch {
+      setSyncNotice("Lỗi kết nối khi đồng bộ Vector Index.");
+    } finally {
+      setSyncingIndex(false);
+    }
+  }
 
   async function handleAnalyzeMedia() {
     if (analyzingMedia) {
@@ -155,7 +261,9 @@ export function AiAssistantPanel({
         );
       }
       if (stopAnalyzeRef.current) {
-        setSyncNotice("Đã tạm dừng quét (tiến độ đã lưu vào Supabase, bấm lại để quét tiếp).");
+        setSyncNotice(
+          "Đã tạm dừng quét (tiến độ đã lưu vào Supabase, bấm lại để quét tiếp)."
+        );
       }
     } catch {
       setSyncNotice("Lỗi kết nối khi quét nội dung Ảnh/Video.");
@@ -164,124 +272,13 @@ export function AiAssistantPanel({
     }
   }
 
-  async function handleSyncVectorIndex() {
-    setSyncingIndex(true);
-    setSyncNotice(null);
-    try {
-      const res = await fetch("/api/ai/sync-index", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
-      } else {
-        setSyncNotice(
-          `pgvector: ${data.alreadyIndexed + data.newlyIndexed}/${data.totalFiles} tệp sẵn sàng (+${data.newlyIndexed} mới)`
-        );
-      }
-    } catch {
-      setSyncNotice("Lỗi kết nối khi đồng bộ Vector Index.");
-    } finally {
-      setSyncingIndex(false);
-    }
-  }
-  const inputRef = useRef<HTMLInputElement>(null);
-  const lastExternalIdRef = useRef<number>(0);
-
-  const dynamicPrompts = useMemo(
-    () => buildDynamicPrompts(currentFiles, mode),
-    [currentFiles, mode]
-  );
-
-  const submitQuery = async (rawText: string) => {
-    const q = rawText.trim();
-    if (!q) return;
-
-    // Capture last 12 turns for chat memory, but ONLY pin contextFileIds from the immediately preceding turn
-    // so an unrelated older turn (e.g. cat memes) never pollutes a fresh topic (e.g. fish videos).
-    const completedTurns = turns.filter((t) => t.response);
-    const history = completedTurns.slice(-12).map((t) => ({
-      query: t.query,
-      answer: t.response?.answer || t.response?.explanation || "",
-      fileIds: (t.response?.items || []).map((i) => i.id),
-      fileNames: (t.response?.items || []).map((i) => i.name),
-    }));
-    const lastTurn = completedTurns[completedTurns.length - 1];
-    const contextFileIds = (lastTurn?.response?.items || []).map((i) => i.id);
-
-    const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    onTurnsChange((prev) => [...prev, { id: turnId, query: q, loading: true }]);
+  function handleSend(textToSend?: string) {
+    const q = (textToSend ?? input).trim();
+    if (!q || isStreaming) return;
     setInput("");
+    sendMessage({ text: q });
+  }
 
-    try {
-      const res = await fetch("/api/drive/ai-search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q, history, contextFileIds }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        onTurnsChange((prev) =>
-          prev.map((t) =>
-            t.id === turnId
-              ? {
-                  ...t,
-                  loading: false,
-                  needsConfig: data.code === "AI_NOT_CONFIGURED",
-                  error: data.error || "Không thể gọi AI lúc này.",
-                }
-              : t
-          )
-        );
-      } else {
-        onTurnsChange((prev) =>
-          prev.map((t) =>
-            t.id === turnId
-              ? { ...t, loading: false, response: data as AiSearchResponse }
-              : t
-          )
-        );
-      }
-    } catch {
-      onTurnsChange((prev) =>
-        prev.map((t) =>
-          t.id === turnId
-            ? {
-                ...t,
-                loading: false,
-                error: "Lỗi kết nối máy chủ khi tìm kiếm bằng AI.",
-              }
-            : t
-        )
-      );
-    }
-  };
-
-  useEffect(() => {
-    if (
-      externalQuery &&
-      externalQuery.id !== lastExternalIdRef.current &&
-      externalQuery.text.trim()
-    ) {
-      lastExternalIdRef.current = externalQuery.id;
-      submitQuery(externalQuery.text);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalQuery]);
-
-  useEffect(() => {
-    if (open) {
-      scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [turns, open]);
-
-  useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 60);
-    }
-  }, [open]);
-
-  if (!open) return null;
-
-  const isBusy = turns.some((t) => t.loading);
   const providerLabel = aiConfig?.configured
     ? `${
         aiConfig.provider === "gemini"
@@ -291,6 +288,8 @@ export function AiAssistantPanel({
             : "Ollama"
       } · ${aiConfig.activeModel}`
     : "Chưa cấu hình AI";
+
+  if (!open) return null;
 
   return (
     <aside className="animate-drawer-enter flex h-full w-full max-w-[400px] shrink-0 flex-col border-l border-[#E7E6E2] bg-white lg:w-[390px]">
@@ -302,7 +301,7 @@ export function AiAssistantPanel({
           </div>
           <div className="min-w-0">
             <h2 className="text-[14px] font-semibold text-[#18181B]">
-              Trợ lý AI Drive
+              Trợ lý AI Agent
             </h2>
             <button
               type="button"
@@ -359,11 +358,11 @@ export function AiAssistantPanel({
               </button>
             </>
           )}
-          {turns.length > 0 && (
+          {messages.length > 0 && (
             <button
               type="button"
               onClick={() => {
-                onTurnsChange([]);
+                setMessages([]);
                 onClearHistory?.();
               }}
               title="Cuộc hội thoại mới (xóa lịch sử)"
@@ -407,6 +406,7 @@ export function AiAssistantPanel({
             </button>
           </div>
         )}
+
         {aiConfig && !aiConfig.configured && (
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-amber-950">
@@ -427,14 +427,14 @@ export function AiAssistantPanel({
           </div>
         )}
 
-        {turns.length === 0 ? (
+        {messages.length === 0 ? (
           <div className="space-y-3 pt-2">
             <p className="text-[13px] leading-relaxed text-[#52525B]">
-              Hỏi bất cứ điều gì về tệp trên{" "}
+              Trò chuyện trực tiếp với AI Agent trên{" "}
               <strong className="font-semibold text-[#18181B]">
                 {mode === "google" ? "Google Drive của bạn" : "Demo Workspace"}
               </strong>
-              . Bạn có thể hỏi nhiều câu liên tiếp và bấm thẳng vào tệp để xem trước.
+              . AI tự gọi công cụ tìm kiếm `pgvector`, đọc nội dung tệp/ảnh/video và thống kê kho giúp bạn.
             </p>
             <div className="space-y-1.5 pt-1">
               <div className="text-[11.5px] font-medium text-[#71717A]">
@@ -444,7 +444,7 @@ export function AiAssistantPanel({
                 <button
                   key={prompt}
                   type="button"
-                  onClick={() => submitQuery(prompt)}
+                  onClick={() => handleSend(prompt)}
                   className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3 py-2.5 text-left text-[12.5px] text-[#27272A] transition-[background-color,border-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40"
                 >
                   <span className="leading-snug">{prompt}</span>
@@ -454,116 +454,187 @@ export function AiAssistantPanel({
             </div>
           </div>
         ) : (
-          turns.map((turn) => (
-            <div key={turn.id} className="space-y-2.5">
-              {/* User Question Bubble */}
-              <div className="flex justify-end">
-                <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#18181B] px-3.5 py-2 text-[13px] leading-relaxed text-white">
-                  {turn.query}
-                </div>
-              </div>
-
-              {/* AI Loading State */}
-              {turn.loading && (
-                <div className="flex items-center gap-2.5 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-3 text-[12.5px] text-[#52525B]">
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
-                  <span>Đang phân tích ngữ nghĩa và tìm tệp...</span>
-                </div>
-              )}
-
-              {/* AI Error */}
-              {turn.error && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12.5px] text-rose-700">
-                  <div>{turn.error}</div>
-                  {turn.needsConfig && (
-                    <button
-                      type="button"
-                      onClick={onOpenAiSettings}
-                      className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded-md bg-rose-700 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-rose-800"
-                    >
-                      Mở Cài đặt AI
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* AI Response */}
-              {turn.response && (
-                <div className="space-y-2 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] p-3">
-                  {turn.response.answer ? (
-                    <p className="whitespace-pre-line text-[13px] leading-relaxed text-[#18181B]">
-                      {turn.response.answer}
-                    </p>
-                  ) : (
-                    <p className="text-[12.5px] leading-relaxed text-[#3F3F46]">
-                      {turn.response.explanation}
-                    </p>
-                  )}
-
-                  {turn.response.items.length > 0 && (
-                    <div className="space-y-1.5 pt-1">
-                      {turn.response.items.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => onSelectMatch(item)}
-                          className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[#E7E6E2] bg-white p-2 text-left transition-[border-color,background-color] duration-150 hover:border-blue-300 hover:bg-blue-50/30"
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <FileIcon item={item} size="sm" />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
-                                  {item.name}
-                                </span>
-                                <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-indigo-700">
-                                  {item.relevanceScore}%
-                                </span>
-                              </div>
-                              <p className="mt-0.5 truncate text-[11.5px] text-[#71717A]">
-                                {item.matchReason}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="shrink-0 text-right">
-                            <div className="font-mono text-[10.5px] tabular-nums text-[#71717A]">
-                              {item.isFolder ? "Thư mục" : formatBytes(item.size)}
-                            </div>
-                            <div className="text-[10px] text-[#A1A1AA]">
-                              {formatRelativeDate(item.modifiedTime)}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between pt-1 text-[10.5px] text-[#71717A]">
-                    <span className="truncate">
-                      Đã quét {turn.response.totalScanned ?? turn.response.items.length} tệp ·{" "}
-                      {turn.response.usedPgVector
-                        ? "pgvector HNSW + LLM"
-                        : turn.response.usedEmbeddings
-                          ? "Vector Embeddings + LLM"
-                          : "LLM Semantic Search"}
-                    </span>
-                    <span className="shrink-0 font-mono">
-                      {turn.response.model}
-                    </span>
+          messages.map((message) => {
+            if (message.role === "user") {
+              const userText = (message.parts || [])
+                .filter(
+                  (p): p is { type: "text"; text: string } => p.type === "text"
+                )
+                .map((p) => p.text)
+                .join("\n");
+              return (
+                <div key={message.id} className="flex justify-end">
+                  <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#18181B] px-3.5 py-2 text-[13px] leading-relaxed text-white">
+                    {userText}
                   </div>
                 </div>
-              )}
-            </div>
-          ))
+              );
+            }
+
+            // Assistant message: render streaming text parts & tool-call parts
+            return (
+              <div key={message.id} className="space-y-2">
+                {(message.parts || []).map((part, idx) => {
+                  if (part.type === "text" && part.text.trim()) {
+                    return (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5"
+                      >
+                        <p className="whitespace-pre-line text-[13px] leading-relaxed text-[#18181B]">
+                          {part.text}
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  if (isToolUIPart(part)) {
+                    const tName = getToolName(part);
+                    const isDone = part.state === "output-available";
+                    const isErr = part.state === "output-error";
+
+                    if (!isDone && !isErr) {
+                      return (
+                        <div
+                          key={idx}
+                          className="flex items-center gap-2 rounded-lg border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-[12px] text-indigo-800"
+                        >
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600" />
+                          <span>{getToolRunningLabel(tName)}</span>
+                        </div>
+                      );
+                    }
+
+                    if (isErr) {
+                      return (
+                        <div
+                          key={idx}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-700"
+                        >
+                          Công cụ {tName} gặp lỗi.
+                        </div>
+                      );
+                    }
+
+                    const output = part.output as Record<string, unknown> | undefined;
+
+                    // Render clickable file cards when search_drive_files returns files
+                    if (
+                      tName === "search_drive_files" &&
+                      output &&
+                      Array.isArray(output.files) &&
+                      output.files.length > 0
+                    ) {
+                      const matchedFiles = output.files as Array<
+                        DriveItem & { similarity?: number; cachedExcerpt?: string }
+                      >;
+                      return (
+                        <div
+                          key={idx}
+                          className="space-y-1.5 rounded-xl border border-[#E7E6E2] bg-white p-2.5"
+                        >
+                          <div className="flex items-center justify-between px-1 text-[11px] text-[#71717A]">
+                            <span className="flex items-center gap-1 font-medium text-[#52525B]">
+                              <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                              Tìm thấy {matchedFiles.length} tệp (quét{" "}
+                              {String(output.totalScanned ?? matchedFiles.length)} tệp)
+                            </span>
+                            {Boolean(output.usedPgVector) && (
+                              <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700">
+                                pgvector
+                              </span>
+                            )}
+                          </div>
+                          {matchedFiles.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => onSelectMatch(item)}
+                              className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[#F2F1ED] bg-[#FAF9F7] p-2 text-left transition-[border-color,background-color] duration-150 hover:border-blue-300 hover:bg-blue-50/40"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <FileIcon item={item} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
+                                      {item.name}
+                                    </span>
+                                    {typeof item.similarity === "number" &&
+                                      item.similarity > 0 && (
+                                        <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-indigo-700">
+                                          {item.similarity}%
+                                        </span>
+                                      )}
+                                  </div>
+                                  {item.cachedExcerpt && (
+                                    <p className="mt-0.5 truncate text-[11px] text-[#71717A]">
+                                      {item.cachedExcerpt}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                <div className="font-mono text-[10.5px] tabular-nums text-[#71717A]">
+                                  {item.isFolder ? "Thư mục" : formatBytes(item.size)}
+                                </div>
+                                <div className="text-[10px] text-[#A1A1AA]">
+                                  {formatRelativeDate(item.modifiedTime)}
+                                </div>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    }
+
+                    // Compact tool completion pill for inspect_file_content / get_drive_stats / analyze_media_batch
+                    return (
+                      <div
+                        key={idx}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7E6E2] bg-white px-2.5 py-1 text-[11.5px] text-[#52525B]"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>
+                          {tName === "inspect_file_content" && output?.name
+                            ? `Đã đọc nội dung "${String(output.name)}"`
+                            : tName === "get_drive_stats"
+                              ? "Đã thống kê Google Drive"
+                              : tName === "analyze_media_batch"
+                                ? `Đã quét ${String(output?.analyzedNow ?? 0)} ảnh/video vào pgvector`
+                                : `Đã hoàn tất ${tName}`}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  return null;
+                })}
+              </div>
+            );
+          })
         )}
+
+        {error && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12.5px] text-rose-700">
+            <div>{error.message || "Không thể kết nối Trợ lý AI."}</div>
+            <button
+              type="button"
+              onClick={onOpenAiSettings}
+              className="mt-2 inline-flex cursor-pointer items-center gap-1 rounded-md bg-rose-700 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-rose-800"
+            >
+              Kiểm tra Cài đặt AI
+            </button>
+          </div>
+        )}
+
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Bottom Follow-up Composer */}
+      {/* Bottom Composer with Stop / Send */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          submitQuery(input);
+          handleSend();
         }}
         className="border-t border-[#E7E6E2] bg-white p-3"
       >
@@ -573,17 +644,28 @@ export function AiAssistantPanel({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Hỏi tiếp hoặc mô tả tệp cần tìm..."
+            placeholder="Hỏi AI tìm tệp, đọc nội dung hoặc thống kê Drive..."
             className="w-full bg-transparent text-[13px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none"
           />
-          <button
-            type="submit"
-            disabled={isBusy || !input.trim()}
-            aria-label="Gửi câu hỏi AI"
-            className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#2563EB] text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.95] disabled:opacity-40"
-          >
-            <SendHorizontal className="h-3.5 w-3.5" />
-          </button>
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={() => stop()}
+              aria-label="Dừng trả lời"
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#18181B] text-white transition-transform hover:bg-zinc-800 active:scale-[0.95]"
+            >
+              <Square className="h-3 w-3 fill-white" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim()}
+              aria-label="Gửi câu hỏi AI"
+              className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#2563EB] text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.95] disabled:opacity-40"
+            >
+              <SendHorizontal className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
       </form>
     </aside>
