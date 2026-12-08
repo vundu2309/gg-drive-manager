@@ -4,6 +4,7 @@ import {
   AiNotConfiguredError,
   extractQueryConstraints,
   runRealAiSearch,
+  searchDriveForAgent,
 } from "@/lib/ai-search";
 import * as aiConfig from "@/lib/ai-config";
 
@@ -107,8 +108,8 @@ describe("runRealAiSearch", () => {
     const files = makeFiles(120);
     const first = await runRealAiSearch("tìm dự án React", files);
 
-    // 1 query + 120 files = 121 texts -> chunked into [80, 41] (strictly <= 80)
-    expect(embedBatchSizes).toEqual([80, 41]);
+    // Query (1) + 120 docs chunked into [80, 40] -> strictly <= 80 per batch
+    expect(embedBatchSizes).toEqual([1, 80, 40]);
     expect(first.usedEmbeddings).toBe(true);
     expect(first.totalScanned).toBe(120);
     expect(first.items).toHaveLength(1);
@@ -477,5 +478,78 @@ describe("runRealAiSearch", () => {
 
     const res3 = await runRealAiSearch("lấy 3 video mp4", mp4Files);
     expect(res3.items).toHaveLength(3);
+  });
+
+  it("drops low-similarity unrelated noise in hybrid searchDriveForAgent while keeping exact lexical matches", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const mixedFiles: DriveItem[] = [
+      {
+        id: "fish-1",
+        name: "video-ho-ca-koi.mp4",
+        mimeType: "video/mp4",
+        isFolder: false,
+        size: 500_000,
+        modifiedTime: "2026-12-01T10:00:00.000Z",
+        createdTime: "2026-12-01T10:00:00.000Z",
+        parents: ["root"],
+        starred: false,
+        trashed: false,
+      },
+      {
+        id: "noise-1",
+        name: "random-clip-xyz.mp4",
+        mimeType: "video/mp4",
+        isFolder: false,
+        size: 500_000,
+        modifiedTime: "2026-12-01T10:00:00.000Z",
+        createdTime: "2026-12-01T10:00:00.000Z",
+        parents: ["root"],
+        starred: false,
+        trashed: false,
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body || "{}")) as {
+        requests: Array<{ taskType?: string }>;
+      };
+      if (body.requests[0]?.taskType === "RETRIEVAL_QUERY") {
+        return new Response(
+          JSON.stringify({ embeddings: [{ values: [1, 0] }] }),
+          { status: 200 }
+        );
+      }
+      // fish-1 has high similarity [0.9, 0.1], noise-1 has low similarity [0.2, 0.98]
+      return new Response(
+        JSON.stringify({
+          embeddings: [
+            { values: [0.9, 0.1] },
+            { values: [0.2, 0.98] },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const result = await searchDriveForAgent({
+      query: "tìm video về cá koi",
+      files: mixedFiles,
+      fileType: "video",
+      sortBy: "relevance",
+      limit: 10,
+    });
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].id).toBe("fish-1");
   });
 });

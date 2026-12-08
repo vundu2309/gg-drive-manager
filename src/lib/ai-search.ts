@@ -9,9 +9,74 @@ import type {
 const EMBED_DIMENSIONS = 768;
 
 function getEmbedModelKey(cfg: ResolvedAiConfig): string {
-  if (cfg.provider === "gemini") return "gemini-embedding-001:768";
-  if (cfg.provider === "openai") return "text-embedding-3-small:768";
+  if (cfg.provider === "gemini") return "gemini-embedding-001:768:v2";
+  if (cfg.provider === "openai") return "text-embedding-3-small:768:v2";
   return `ollama:${cfg.ollamaEmbedModel}`;
+}
+
+function normalizeSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const LEXICAL_STOP_WORDS = new Set([
+  "tim", "kiem", "file", "files", "tep", "tap", "tin", "cac", "nhung", "cua",
+  "toi", "cho", "ve", "co", "trong", "nay", "va", "hoac", "hay", "giup", "xem",
+  "tat", "ca", "lien", "quan", "toi", "den", "la", "gi", "khong", "moi", "nhat",
+  "gan", "day", "lon", "nang", "nho", "nhe", "video", "anh", "hinh", "pdf",
+  "mp4", "image", "photo", "folder", "thu", "muc", "find", "search", "show",
+  "me", "my", "all", "the", "with", "about", "for", "and",
+]);
+
+function computeLexicalScore(
+  query: string,
+  item: DriveItem,
+  cachedExcerpt?: string
+): number {
+  const normQuery = normalizeSearchText(query);
+  if (!normQuery) return 0;
+
+  const tokens = normQuery
+    .split(" ")
+    .filter((w) => w.length >= 2 && !LEXICAL_STOP_WORDS.has(w));
+  if (tokens.length === 0) return 0;
+
+  const normName = normalizeSearchText(item.name);
+  const normBody = normalizeSearchText(
+    `${item.description || ""} ${(item.tags || []).join(" ")} ${cachedExcerpt || ""} ${
+      item.previewContent && !item.previewContent.startsWith("data:")
+        ? item.previewContent.slice(0, 2000)
+        : ""
+    }`
+  );
+
+  let matched = 0;
+  let score = 0;
+  for (const token of tokens) {
+    const wordRe = new RegExp(`(?:^|\\s)${token}(?:$|\\s)`);
+    if (wordRe.test(normName)) {
+      matched++;
+      score += 1.0;
+    } else if (normName.includes(token)) {
+      matched++;
+      score += 0.75;
+    } else if (wordRe.test(normBody)) {
+      matched++;
+      score += 0.85;
+    } else if (normBody.includes(token)) {
+      matched++;
+      score += 0.55;
+    }
+  }
+
+  if (matched === 0) return 0;
+  return Math.min(1, score / tokens.length);
 }
 
 export class AiNotConfiguredError extends Error {
@@ -71,17 +136,15 @@ function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 function buildFileDocumentText(item: DriveItem): string {
+  // Clean semantic text without repetitive boilerplate labels so cosine similarity separates topics sharply
+  const cleanName = item.name.replace(/[-_]+/g, " ");
   const parts = [
-    `Tên tệp: ${item.name}`,
-    `Loại: ${item.isFolder ? "Thư mục" : item.mimeType}`,
-    `Dung lượng: ${(item.size / (1024 * 1024)).toFixed(2)} MB`,
-    `Sửa đổi: ${item.modifiedTime.slice(0, 10)}`,
-    item.starred ? "Trạng thái: Đã gắn sao (quan trọng)" : "",
-    item.trashed ? "Trạng thái: Đang ở trong thùng rác" : "",
-    item.description ? `Mô tả: ${item.description}` : "",
-    item.tags?.length ? `Thẻ: ${item.tags.join(", ")}` : "",
+    cleanName,
+    item.isFolder ? "folder" : item.mimeType,
+    item.description || "",
+    item.tags?.length ? item.tags.join(" ") : "",
     item.previewContent && !item.previewContent.startsWith("data:")
-      ? `Nội dung: ${item.previewContent.slice(0, 1200)}`
+      ? item.previewContent.slice(0, 1500)
       : "",
   ];
   return parts.filter(Boolean).join("\n");
@@ -89,7 +152,8 @@ function buildFileDocumentText(item: DriveItem): string {
 
 async function computeEmbeddings(
   texts: string[],
-  cfg: ResolvedAiConfig
+  cfg: ResolvedAiConfig,
+  taskType: "RETRIEVAL_QUERY" | "RETRIEVAL_DOCUMENT" = "RETRIEVAL_DOCUMENT"
 ): Promise<number[][] | null> {
   if (texts.length === 0) return [];
 
@@ -114,6 +178,7 @@ async function computeEmbeddings(
             body: JSON.stringify({
               requests: chunk.map((text) => ({
                 model: `models/${model}`,
+                taskType,
                 content: { parts: [{ text }] },
                 outputDimensionality: EMBED_DIMENSIONS,
               })),
@@ -223,15 +288,21 @@ async function rankByVectorSimilarity(
       }
     }
 
-    const batchInputs = [query, ...missingTexts];
-    const vectors = await computeEmbeddings(batchInputs, cfg);
+    const [queryVecs, docVecs] = await Promise.all([
+      computeEmbeddings([query], cfg, "RETRIEVAL_QUERY"),
+      missingTexts.length > 0
+        ? computeEmbeddings(missingTexts, cfg, "RETRIEVAL_DOCUMENT")
+        : Promise.resolve([] as number[][]),
+    ]);
 
     if (
-      vectors &&
-      vectors.length === batchInputs.length &&
-      vectors[0].length === EMBED_DIMENSIONS
+      queryVecs &&
+      queryVecs.length === 1 &&
+      queryVecs[0].length === EMBED_DIMENSIONS &&
+      docVecs &&
+      docVecs.length === missingTexts.length
     ) {
-      const queryVector = vectors[0];
+      const queryVector = queryVecs[0];
 
       if (missingFiles.length > 0) {
         await supabaseStore.upsertDriveEmbeddings(
@@ -245,7 +316,7 @@ async function rankByVectorSimilarity(
             size: file.size,
             starred: file.starred,
             trashed: file.trashed,
-            embedding: vectors[i + 1],
+            embedding: docVecs[i],
           }))
         );
       }
@@ -295,10 +366,19 @@ async function rankByVectorSimilarity(
     }
   }
 
-  const batchInputs = [query, ...missingTexts];
-  const vectors = await computeEmbeddings(batchInputs, cfg);
+  const [queryVecs, docVecs] = await Promise.all([
+    computeEmbeddings([query], cfg, "RETRIEVAL_QUERY"),
+    missingTexts.length > 0
+      ? computeEmbeddings(missingTexts, cfg, "RETRIEVAL_DOCUMENT")
+      : Promise.resolve([] as number[][]),
+  ]);
 
-  if (!vectors || vectors.length !== batchInputs.length) {
+  if (
+    !queryVecs ||
+    queryVecs.length !== 1 ||
+    !docVecs ||
+    docVecs.length !== missingTexts.length
+  ) {
     return {
       ranked: files.map((file) => ({ file, similarity: 0 })),
       usedEmbeddings: false,
@@ -307,11 +387,11 @@ async function rankByVectorSimilarity(
     };
   }
 
-  const queryVector = vectors[0];
+  const queryVector = queryVecs[0];
   for (let i = 0; i < missingFiles.length; i++) {
     const file = missingFiles[i];
     const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
-    cache.set(key, vectors[i + 1]);
+    cache.set(key, docVecs[i]);
   }
 
   const scored = files.map((file) => {
@@ -648,6 +728,46 @@ export async function searchDriveForAgent(params: {
         new Date(a.file.modifiedTime).getTime() -
         new Date(b.file.modifiedTime).getTime()
     );
+  } else {
+    // True Hybrid Ranking (Vector Cosine + Lexical Vietnamese/exact token match + Relevance Cutoff)
+    const normQ = normalizeSearchText(query);
+    const hasTopicTokens = normQ
+      .split(" ")
+      .some((w) => w.length >= 2 && !LEXICAL_STOP_WORDS.has(w));
+
+    const scored = filtered.map((entry) => {
+      const excerpt = cachedExcerpts.get(entry.file.id);
+      const lexical = hasTopicTokens
+        ? computeLexicalScore(query, entry.file, excerpt)
+        : 0;
+      const vector = entry.similarity;
+      // Combine vector & lexical: lexical exact matches strongly lift true hits
+      const combined =
+        lexical > 0
+          ? Math.min(0.99, Math.max(vector, 0.55) * 0.45 + lexical * 0.55)
+          : vector;
+      return {
+        ...entry,
+        lexical,
+        combined,
+      };
+    });
+
+    scored.sort((a, b) => b.combined - a.combined);
+
+    if (hasTopicTokens && scored.length > 0) {
+      const topScore = scored[0].combined;
+      const hasAnyLexical = scored.some((s) => s.lexical > 0);
+      // Drop irrelevant low-similarity tail so we don't return random noise
+      const minThreshold = hasAnyLexical
+        ? Math.max(0.56, topScore - 0.22)
+        : Math.max(0.54, topScore - 0.14);
+      filtered = scored
+        .filter((s) => s.lexical > 0 || s.combined >= minThreshold)
+        .map((s) => ({ file: s.file, similarity: s.combined }));
+    } else {
+      filtered = scored.map((s) => ({ file: s.file, similarity: s.combined }));
+    }
   }
 
   const clampedLimit = Math.max(1, Math.min(limit, 50));
