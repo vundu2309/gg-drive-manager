@@ -1,9 +1,18 @@
 import { getResolvedAiConfig, type ResolvedAiConfig } from "@/lib/ai-config";
+import { supabaseStore } from "@/lib/supabase-store";
 import type {
   AiSearchMatch,
   AiSearchResponse,
   DriveItem,
 } from "@/types/drive";
+
+const EMBED_DIMENSIONS = 768;
+
+function getEmbedModelKey(cfg: ResolvedAiConfig): string {
+  if (cfg.provider === "gemini") return "gemini-embedding-001:768";
+  if (cfg.provider === "openai") return "text-embedding-3-small:768";
+  return `ollama:${cfg.ollamaEmbedModel}`;
+}
 
 export class AiNotConfiguredError extends Error {
   code = "AI_NOT_CONFIGURED";
@@ -106,6 +115,7 @@ async function computeEmbeddings(
               requests: chunk.map((text) => ({
                 model: `models/${model}`,
                 content: { parts: [{ text }] },
+                outputDimensionality: EMBED_DIMENSIONS,
               })),
             }),
           }
@@ -132,6 +142,7 @@ async function computeEmbeddings(
           },
           body: JSON.stringify({
             model: "text-embedding-3-small",
+            dimensions: EMBED_DIMENSIONS,
             input: chunk,
           }),
         });
@@ -177,24 +188,107 @@ async function computeEmbeddings(
 async function rankByVectorSimilarity(
   query: string,
   files: DriveItem[],
-  cfg: ResolvedAiConfig
+  cfg: ResolvedAiConfig,
+  options: { userEmail?: string; includeTrash?: boolean } = {}
 ): Promise<{
   ranked: Array<{ file: DriveItem; similarity: number }>;
   usedEmbeddings: boolean;
+  usedPgVector: boolean;
+  cachedExcerpts: Map<string, string>;
 }> {
-  const cache = getEmbeddingCache();
-  const embedNamespace =
-    cfg.provider === "ollama"
-      ? `ollama:${cfg.ollamaEmbedModel}`
-      : cfg.provider;
+  const embedModelKey = getEmbedModelKey(cfg);
+  const cachedExcerpts = new Map<string, string>();
 
-  // Cap uncached embedding work per turn to 240 most recent files to stay fast & within API rate limits
+  // Fast persistent path: Supabase pgvector (HNSW 768-dim) + Incremental Sync
+  if (options.userEmail && supabaseStore.isConfigured()) {
+    const indexedMap = await supabaseStore.getIndexedFileTimestamps(
+      options.userEmail,
+      embedModelKey
+    );
+
+    const missingFiles: DriveItem[] = [];
+    const missingTexts: string[] = [];
+    // Incremental sync up to 160 new/modified files per query to keep latency snappy
+    for (const file of files) {
+      if (missingFiles.length >= 160) break;
+      const existingMod = indexedMap.get(file.id);
+      const isUpToDate =
+        existingMod &&
+        Math.abs(
+          new Date(existingMod).getTime() - new Date(file.modifiedTime).getTime()
+        ) < 2000;
+      if (!isUpToDate) {
+        missingFiles.push(file);
+        missingTexts.push(buildFileDocumentText(file));
+      }
+    }
+
+    const batchInputs = [query, ...missingTexts];
+    const vectors = await computeEmbeddings(batchInputs, cfg);
+
+    if (
+      vectors &&
+      vectors.length === batchInputs.length &&
+      vectors[0].length === EMBED_DIMENSIONS
+    ) {
+      const queryVector = vectors[0];
+
+      if (missingFiles.length > 0) {
+        await supabaseStore.upsertDriveEmbeddings(
+          options.userEmail,
+          embedModelKey,
+          missingFiles.map((file, i) => ({
+            fileId: file.id,
+            modifiedTime: file.modifiedTime,
+            name: file.name,
+            mimeType: file.mimeType,
+            size: file.size,
+            starred: file.starred,
+            trashed: file.trashed,
+            embedding: vectors[i + 1],
+          }))
+        );
+      }
+
+      const pgMatches = await supabaseStore.matchDriveFilesByVector(
+        options.userEmail,
+        embedModelKey,
+        queryVector,
+        Boolean(options.includeTrash),
+        120
+      );
+
+      if (pgMatches.length > 0) {
+        const simMap = new Map<string, number>();
+        for (const m of pgMatches) {
+          simMap.set(m.fileId, m.similarity);
+          if (m.contentExcerpt) cachedExcerpts.set(m.fileId, m.contentExcerpt);
+        }
+
+        const scored = files.map((file) => ({
+          file,
+          similarity: simMap.get(file.id) ?? 0,
+        }));
+        scored.sort((a, b) => b.similarity - a.similarity);
+
+        return {
+          ranked: scored,
+          usedEmbeddings: true,
+          usedPgVector: true,
+          cachedExcerpts,
+        };
+      }
+    }
+  }
+
+  // Fallback path: in-memory cosine cache (Demo Mode or non-768 Ollama model)
+  const cache = getEmbeddingCache();
   const embedPool = files.slice(0, 240);
   const missingFiles: DriveItem[] = [];
   const missingTexts: string[] = [];
 
   for (const file of embedPool) {
-    const key = `${embedNamespace}:${file.id}:${file.modifiedTime}`;
+    const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
     if (!cache.has(key)) {
       missingFiles.push(file);
       missingTexts.push(buildFileDocumentText(file));
@@ -208,18 +302,20 @@ async function rankByVectorSimilarity(
     return {
       ranked: files.map((file) => ({ file, similarity: 0 })),
       usedEmbeddings: false,
+      usedPgVector: false,
+      cachedExcerpts,
     };
   }
 
   const queryVector = vectors[0];
   for (let i = 0; i < missingFiles.length; i++) {
     const file = missingFiles[i];
-    const key = `${embedNamespace}:${file.id}:${file.modifiedTime}`;
+    const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
     cache.set(key, vectors[i + 1]);
   }
 
   const scored = files.map((file) => {
-    const key = `${embedNamespace}:${file.id}:${file.modifiedTime}`;
+    const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
     const docVec = cache.get(key);
     const similarity = docVec
       ? Math.max(0, cosineSimilarity(queryVector, docVec))
@@ -228,7 +324,85 @@ async function rankByVectorSimilarity(
   });
 
   scored.sort((a, b) => b.similarity - a.similarity);
-  return { ranked: scored, usedEmbeddings: true };
+  return {
+    ranked: scored,
+    usedEmbeddings: true,
+    usedPgVector: false,
+    cachedExcerpts,
+  };
+}
+
+export async function syncDriveEmbeddingsIndex(
+  userEmail: string,
+  files: DriveItem[]
+): Promise<{
+  totalFiles: number;
+  alreadyIndexed: number;
+  newlyIndexed: number;
+  embedModel: string;
+}> {
+  const cfg = await getResolvedAiConfig(userEmail);
+  const isConfigured =
+    (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
+    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||
+    (cfg.provider === "ollama" &&
+      Boolean(cfg.ollamaBaseUrl && cfg.ollamaEmbedModel));
+
+  if (!isConfigured) {
+    throw new AiNotConfiguredError(
+      "Chưa cấu hình AI Provider để đồng bộ Vector Index."
+    );
+  }
+
+  const embedModelKey = getEmbedModelKey(cfg);
+  const indexedMap = await supabaseStore.getIndexedFileTimestamps(
+    userEmail,
+    embedModelKey
+  );
+
+  const missingFiles: DriveItem[] = [];
+  const missingTexts: string[] = [];
+
+  for (const file of files) {
+    const existingMod = indexedMap.get(file.id);
+    const isUpToDate =
+      existingMod &&
+      Math.abs(
+        new Date(existingMod).getTime() - new Date(file.modifiedTime).getTime()
+      ) < 2000;
+    if (!isUpToDate) {
+      missingFiles.push(file);
+      missingTexts.push(buildFileDocumentText(file));
+    }
+  }
+
+  let newlyIndexed = 0;
+  if (missingFiles.length > 0) {
+    const vectors = await computeEmbeddings(missingTexts, cfg);
+    if (vectors && vectors.length === missingFiles.length) {
+      newlyIndexed = await supabaseStore.upsertDriveEmbeddings(
+        userEmail,
+        embedModelKey,
+        missingFiles.map((file, i) => ({
+          fileId: file.id,
+          modifiedTime: file.modifiedTime,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          starred: file.starred,
+          trashed: file.trashed,
+          embedding: vectors[i],
+        }))
+      );
+    }
+  }
+
+  return {
+    totalFiles: files.length,
+    alreadyIndexed: files.length - missingFiles.length,
+    newlyIndexed,
+    embedModel: embedModelKey,
+  };
 }
 
 interface LlmRagOutput {
@@ -594,13 +768,14 @@ export async function runRealAiSearch(
         : cfg.ollamaModel;
 
   const constraints = extractQueryConstraints(trimmed);
+  const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(trimmed);
 
-  // Stage 1: Real Vector Embeddings + Cosine Similarity
-  const { ranked, usedEmbeddings } = await rankByVectorSimilarity(
-    trimmed,
-    files,
-    cfg
-  );
+  // Stage 1: Real Vector Embeddings + Cosine Similarity (Supabase pgvector HNSW when available)
+  const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
+    await rankByVectorSimilarity(trimmed, files, cfg, {
+      userEmail: options.userEmail,
+      includeTrash,
+    });
 
   // Build smart priority pool across ALL scanned files when user asks for specific type / sort / count
   const byId = new Map(ranked.map((r) => [r.file.id, r]));
@@ -660,14 +835,23 @@ export async function runRealAiSearch(
       ? contextRanked.slice(0, 6).map((c) => c.file)
       : mergedCandidates.slice(0, 4).map((c) => c.file);
 
-  const hydratedTextMap = new Map<string, string>();
+  const hydratedTextMap = new Map<string, string>(cachedExcerpts);
   const attachedMedia: HydratedMediaPart[] = [];
+  const embedModelKey = getEmbedModelKey(cfg);
 
   if (options.contentLoader) {
     await Promise.all(
       filesToInspect.map(async (f) => {
+        if (hydratedTextMap.has(f.id)) return;
         const text = await options.contentLoader!(f);
-        if (text) hydratedTextMap.set(f.id, text);
+        if (text) {
+          hydratedTextMap.set(f.id, text);
+          if (usedPgVector && options.userEmail) {
+            supabaseStore
+              .updateContentExcerpt(options.userEmail, embedModelKey, f.id, text)
+              .catch(() => {});
+          }
+        }
       })
     );
   }
@@ -793,6 +977,7 @@ export async function runRealAiSearch(
     provider: cfg.provider,
     model: activeModel,
     usedEmbeddings,
+    usedPgVector,
     totalScanned: files.length,
     items,
   };

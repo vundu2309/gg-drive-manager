@@ -202,4 +202,141 @@ export const supabaseStore = {
     }
     return true;
   },
+
+  async getIndexedFileTimestamps(
+    email: string,
+    embedModel: string
+  ): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const db = getSupabaseAdmin();
+    if (!db || !email) return map;
+
+    const { data, error } = await db
+      .from("drive_file_embeddings")
+      .select("file_id, modified_time")
+      .eq("user_email", normalizeEmail(email))
+      .eq("embed_model", embedModel);
+
+    if (error || !data) return map;
+    for (const row of data) {
+      map.set(String(row.file_id), String(row.modified_time));
+    }
+    return map;
+  },
+
+  async upsertDriveEmbeddings(
+    email: string,
+    embedModel: string,
+    rows: Array<{
+      fileId: string;
+      modifiedTime: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      starred: boolean;
+      trashed: boolean;
+      contentExcerpt?: string | null;
+      embedding: number[];
+    }>
+  ): Promise<number> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || rows.length === 0) return 0;
+
+    // Only persist 768-dim vectors matching extensions.vector(768)
+    const valid = rows.filter((r) => r.embedding.length === 768);
+    if (valid.length === 0) return 0;
+
+    const normalizedEmail = normalizeEmail(email);
+    const nowIso = new Date().toISOString();
+    let upserted = 0;
+
+    for (let i = 0; i < valid.length; i += 100) {
+      const batch = valid.slice(i, i + 100).map((r) => ({
+        user_email: normalizedEmail,
+        file_id: r.fileId,
+        embed_model: embedModel,
+        modified_time: r.modifiedTime,
+        name: r.name,
+        mime_type: r.mimeType,
+        size: r.size,
+        starred: r.starred,
+        trashed: r.trashed,
+        ...(r.contentExcerpt !== undefined
+          ? { content_excerpt: r.contentExcerpt }
+          : {}),
+        embedding: `[${r.embedding.join(",")}]`,
+        updated_at: nowIso,
+      }));
+
+      const { error } = await db
+        .from("drive_file_embeddings")
+        .upsert(batch, { onConflict: "user_email,file_id,embed_model" });
+
+      if (error) {
+        console.error("Supabase upsertDriveEmbeddings error:", error);
+        break;
+      }
+      upserted += batch.length;
+    }
+
+    return upserted;
+  },
+
+  async matchDriveFilesByVector(
+    email: string,
+    embedModel: string,
+    queryEmbedding: number[],
+    includeTrash = false,
+    matchCount = 120
+  ): Promise<
+    Array<{ fileId: string; similarity: number; contentExcerpt: string | null }>
+  > {
+    const db = getSupabaseAdmin();
+    if (!db || !email || queryEmbedding.length !== 768) return [];
+
+    const { data, error } = await db.rpc("match_drive_files", {
+      p_user_email: normalizeEmail(email),
+      p_embed_model: embedModel,
+      p_query_embedding: `[${queryEmbedding.join(",")}]`,
+      p_include_trash: includeTrash,
+      p_match_count: matchCount,
+    });
+
+    if (error || !Array.isArray(data)) {
+      if (error) console.error("Supabase match_drive_files RPC error:", error);
+      return [];
+    }
+
+    return data.map(
+      (row: {
+        file_id: string;
+        similarity: number;
+        content_excerpt?: string | null;
+      }) => ({
+        fileId: String(row.file_id),
+        similarity: Math.max(0, Number(row.similarity) || 0),
+        contentExcerpt: row.content_excerpt ? String(row.content_excerpt) : null,
+      })
+    );
+  },
+
+  async updateContentExcerpt(
+    email: string,
+    embedModel: string,
+    fileId: string,
+    excerpt: string
+  ): Promise<void> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !excerpt) return;
+
+    await db
+      .from("drive_file_embeddings")
+      .update({
+        content_excerpt: excerpt.slice(0, 3000),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_email", normalizeEmail(email))
+      .eq("file_id", fileId)
+      .eq("embed_model", embedModel);
+  },
 };

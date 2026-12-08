@@ -84,6 +84,7 @@ export interface AiSearchResponse {
   provider: AiProviderId;
   model: string;
   usedEmbeddings: boolean;
+  usedPgVector?: boolean;
   totalScanned: number;
   items: AiSearchMatch[];
 }

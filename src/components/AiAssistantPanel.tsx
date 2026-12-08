@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   Cpu,
+  Database,
   Loader2,
   RotateCcw,
   SendHorizontal,
@@ -108,7 +109,29 @@ export function AiAssistantPanel({
   onClearHistory,
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
+  const [syncingIndex, setSyncingIndex] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  async function handleSyncVectorIndex() {
+    setSyncingIndex(true);
+    setSyncNotice(null);
+    try {
+      const res = await fetch("/api/ai/sync-index", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
+      } else {
+        setSyncNotice(
+          `pgvector: ${data.alreadyIndexed + data.newlyIndexed}/${data.totalFiles} tệp sẵn sàng (+${data.newlyIndexed} mới)`
+        );
+      }
+    } catch {
+      setSyncNotice("Lỗi kết nối khi đồng bộ Vector Index.");
+    } finally {
+      setSyncingIndex(false);
+    }
+  }
   const inputRef = useRef<HTMLInputElement>(null);
   const lastExternalIdRef = useRef<number>(0);
 
@@ -245,6 +268,22 @@ export function AiAssistantPanel({
         </div>
 
         <div className="flex items-center gap-1">
+          {mode === "google" && aiConfig?.configured && (
+            <button
+              type="button"
+              onClick={handleSyncVectorIndex}
+              disabled={syncingIndex}
+              title="Đồng bộ toàn bộ Vector Index lên Supabase pgvector"
+              aria-label="Đồng bộ AI Vector Index"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B] disabled:opacity-50"
+            >
+              {syncingIndex ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+              ) : (
+                <Database className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
           {turns.length > 0 && (
             <button
               type="button"
@@ -281,6 +320,18 @@ export function AiAssistantPanel({
 
       {/* Scrollable Conversation Area */}
       <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {syncNotice && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] text-emerald-800">
+            <span>{syncNotice}</span>
+            <button
+              type="button"
+              onClick={() => setSyncNotice(null)}
+              className="cursor-pointer text-emerald-700 hover:text-emerald-950"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         {aiConfig && !aiConfig.configured && (
           <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-amber-950">
@@ -415,9 +466,11 @@ export function AiAssistantPanel({
                   <div className="flex items-center justify-between pt-1 text-[10.5px] text-[#71717A]">
                     <span className="truncate">
                       Đã quét {turn.response.totalScanned ?? turn.response.items.length} tệp ·{" "}
-                      {turn.response.usedEmbeddings
-                        ? "Vector Embeddings + LLM"
-                        : "LLM Semantic Search"}
+                      {turn.response.usedPgVector
+                        ? "pgvector HNSW + LLM"
+                        : turn.response.usedEmbeddings
+                          ? "Vector Embeddings + LLM"
+                          : "LLM Semantic Search"}
                     </span>
                     <span className="shrink-0 font-mono">
                       {turn.response.model}
