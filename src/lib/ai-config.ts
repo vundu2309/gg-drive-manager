@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
+import { supabaseStore } from "@/lib/supabase-store";
 import type { AiConfigPublic, AiProviderId } from "@/types/drive";
 
 const AI_CONFIG_COOKIE = "gdrive_ai_config";
@@ -33,8 +34,28 @@ function getSecretKey(): Uint8Array {
   return new TextEncoder().encode(secret);
 }
 
-export async function saveAiConfigCookie(patch: Partial<StoredAiConfig>) {
-  const current = await getStoredAiConfigCookie();
+async function getStoredAiConfigCookie(): Promise<StoredAiConfig | null> {
+  try {
+    const cookieStore = await cookies();
+    const raw = cookieStore.get(AI_CONFIG_COOKIE)?.value;
+    if (!raw) return null;
+    const { payload } = await jwtVerify(raw, getSecretKey());
+    return payload as unknown as StoredAiConfig;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAiConfigCookie(
+  patch: Partial<StoredAiConfig>,
+  userEmail?: string
+) {
+  const dbSettings =
+    userEmail && supabaseStore.isConfigured()
+      ? await supabaseStore.getAccountSettings(userEmail)
+      : null;
+  const current = dbSettings?.aiConfig ?? (await getStoredAiConfigCookie());
+
   const merged: StoredAiConfig = {
     provider: patch.provider ?? current?.provider ?? "none",
     geminiApiKey:
@@ -67,6 +88,11 @@ export async function saveAiConfigCookie(patch: Partial<StoredAiConfig>) {
         : current?.ollamaEmbedModel,
   };
 
+  // Persist encrypted AI config per Google account in Supabase when configured
+  if (userEmail && supabaseStore.isConfigured()) {
+    await supabaseStore.upsertAccountSettings(userEmail, { aiConfig: merged });
+  }
+
   const token = await new SignJWT(merged as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -83,23 +109,25 @@ export async function saveAiConfigCookie(patch: Partial<StoredAiConfig>) {
   });
 }
 
-async function getStoredAiConfigCookie(): Promise<StoredAiConfig | null> {
-  try {
-    const cookieStore = await cookies();
-    const raw = cookieStore.get(AI_CONFIG_COOKIE)?.value;
-    if (!raw) return null;
-    const { payload } = await jwtVerify(raw, getSecretKey());
-    return payload as unknown as StoredAiConfig;
-  } catch {
-    return null;
-  }
-}
+export async function getResolvedAiConfig(
+  userEmail?: string
+): Promise<ResolvedAiConfig> {
+  const dbSettings =
+    userEmail && supabaseStore.isConfigured()
+      ? await supabaseStore.getAccountSettings(userEmail)
+      : null;
+  const stored = dbSettings?.aiConfig ?? (await getStoredAiConfigCookie());
 
-export async function getResolvedAiConfig(): Promise<ResolvedAiConfig> {
-  const stored = await getStoredAiConfigCookie();
-
-  const geminiApiKey = (stored?.geminiApiKey || process.env.GEMINI_API_KEY || "").trim();
-  const openAiApiKey = (stored?.openAiApiKey || process.env.OPENAI_API_KEY || "").trim();
+  const geminiApiKey = (
+    stored?.geminiApiKey ||
+    process.env.GEMINI_API_KEY ||
+    ""
+  ).trim();
+  const openAiApiKey = (
+    stored?.openAiApiKey ||
+    process.env.OPENAI_API_KEY ||
+    ""
+  ).trim();
   const ollamaBaseUrl = (
     stored?.ollamaBaseUrl ||
     process.env.OLLAMA_BASE_URL ||
@@ -107,7 +135,11 @@ export async function getResolvedAiConfig(): Promise<ResolvedAiConfig> {
   )
     .trim()
     .replace(/\/$/, "");
-  const ollamaModel = (stored?.ollamaModel || process.env.OLLAMA_MODEL || "qwen2.5:7b").trim();
+  const ollamaModel = (
+    stored?.ollamaModel ||
+    process.env.OLLAMA_MODEL ||
+    "qwen2.5:7b"
+  ).trim();
   const ollamaEmbedModel = (
     stored?.ollamaEmbedModel ||
     process.env.OLLAMA_EMBED_MODEL ||
@@ -120,7 +152,8 @@ export async function getResolvedAiConfig(): Promise<ResolvedAiConfig> {
   if (provider === "none") {
     if (geminiApiKey) provider = "gemini";
     else if (openAiApiKey) provider = "openai";
-    else if (process.env.OLLAMA_MODEL || process.env.OLLAMA_BASE_URL) provider = "ollama";
+    else if (process.env.OLLAMA_MODEL || process.env.OLLAMA_BASE_URL)
+      provider = "ollama";
   }
 
   return {
@@ -135,8 +168,10 @@ export async function getResolvedAiConfig(): Promise<ResolvedAiConfig> {
   };
 }
 
-export async function getPublicAiConfig(): Promise<AiConfigPublic> {
-  const cfg = await getResolvedAiConfig();
+export async function getPublicAiConfig(
+  userEmail?: string
+): Promise<AiConfigPublic> {
+  const cfg = await getResolvedAiConfig(userEmail);
   const configured =
     (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
     (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||

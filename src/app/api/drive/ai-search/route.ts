@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getStoredGoogleSession } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
+import { supabaseStore } from "@/lib/supabase-store";
 import {
   AiNotConfiguredError,
   runRealAiSearch,
@@ -22,9 +24,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const session = await getStoredGoogleSession();
+    const userEmail = session?.user?.email;
+
     const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(query);
     const files = await driveService.getSearchableFiles(includeTrash);
     const result = await runRealAiSearch(query, files, {
+      userEmail,
       history: Array.isArray(body.history) ? body.history : [],
       contextFileIds: Array.isArray(body.contextFileIds)
         ? body.contextFileIds
@@ -32,6 +38,11 @@ export async function POST(request: NextRequest) {
       contentLoader: (item) => driveService.readFileContentForAi(item),
       mediaLoader: (item) => driveService.readMediaForAi(item),
     });
+
+    // Persist turn to Supabase per Google account
+    if (userEmail && supabaseStore.isConfigured()) {
+      await supabaseStore.appendAiHistory(userEmail, result);
+    }
 
     return NextResponse.json(result);
   } catch (err) {

@@ -40,6 +40,7 @@ interface AiAssistantPanelProps {
   externalQuery?: { id: number; text: string } | null;
   turns: AiChatTurn[];
   onTurnsChange: React.Dispatch<React.SetStateAction<AiChatTurn[]>>;
+  onClearHistory?: () => void;
 }
 
 function buildDynamicPrompts(
@@ -104,6 +105,7 @@ export function AiAssistantPanel({
   externalQuery,
   turns,
   onTurnsChange,
+  onClearHistory,
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
   const scrollEndRef = useRef<HTMLDivElement>(null);
@@ -246,8 +248,11 @@ export function AiAssistantPanel({
           {turns.length > 0 && (
             <button
               type="button"
-              onClick={() => onTurnsChange([])}
-              title="Cuộc hội thoại mới"
+              onClick={() => {
+                onTurnsChange([]);
+                onClearHistory?.();
+              }}
+              title="Cuộc hội thoại mới (xóa lịch sử)"
               aria-label="Cuộc hội thoại mới"
               className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B]"
             >

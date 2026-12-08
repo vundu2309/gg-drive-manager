@@ -26,6 +26,7 @@ export interface LoadedMediaForAi {
 }
 
 export interface RunAiSearchOptions {
+  userEmail?: string;
   history?: AiConversationTurnInput[];
   contextFileIds?: string[];
   contentLoader?: (item: DriveItem) => Promise<string | null>;
@@ -570,7 +571,7 @@ export async function runRealAiSearch(
   files: DriveItem[],
   options: RunAiSearchOptions = {}
 ): Promise<AiSearchResponse> {
-  const cfg = await getResolvedAiConfig();
+  const cfg = await getResolvedAiConfig(options.userEmail);
   const isConfigured =
     (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
     (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||

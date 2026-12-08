@@ -246,13 +246,77 @@ export function DriveWorkspace() {
     fetch("/api/auth/session")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (active && data) setSession(data as DriveSessionInfo);
+        if (!active || !data) return;
+        const sess = data as DriveSessionInfo;
+        setSession(sess);
+
+        if (sess.authenticated) {
+          // Hydrate per-account preferences & AI chat history from Supabase
+          fetch("/api/account/preferences")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((prefs) => {
+              if (!active || !prefs?.persisted) return;
+              if (typeof prefs.safeMode === "boolean") {
+                try {
+                  window.localStorage.setItem(
+                    "driveflow_safe_mode",
+                    prefs.safeMode ? "1" : "0"
+                  );
+                } catch {
+                  // Ignore
+                }
+                window.dispatchEvent(new Event(SAFE_MODE_EVENT));
+              }
+              if (prefs.layoutMode === "grid" || prefs.layoutMode === "list") {
+                setLayoutMode(prefs.layoutMode);
+              }
+            })
+            .catch(() => {});
+
+          fetch("/api/account/ai-history")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((hist) => {
+              if (!active || !hist?.persisted || !Array.isArray(hist.turns))
+                return;
+              setAiTurns(
+                hist.turns.map(
+                  (t: {
+                    id: string;
+                    query: string;
+                    response: AiChatTurn["response"];
+                  }) => ({
+                    id: t.id,
+                    query: t.query,
+                    response: t.response,
+                  })
+                )
+              );
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
+
+  function handleChangeLayoutMode(next: "grid" | "list") {
+    setLayoutMode(next);
+    if (session?.authenticated) {
+      fetch("/api/account/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ layoutMode: next }),
+      }).catch(() => {});
+    }
+  }
+
+  function handleClearAiHistory() {
+    if (session?.authenticated) {
+      fetch("/api/account/ai-history", { method: "DELETE" }).catch(() => {});
+    }
+  }
 
   function handleToggleSafeMode() {
     const next = !safeMode;
@@ -262,6 +326,13 @@ export function DriveWorkspace() {
       // Ignore storage errors
     }
     window.dispatchEvent(new Event(SAFE_MODE_EVENT));
+    if (session?.authenticated) {
+      fetch("/api/account/preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ safeMode: next }),
+      }).catch(() => {});
+    }
     pushToast(
       next
         ? "Đã bật Safe Mode — ẩn toàn bộ ảnh thu nhỏ và xem trước"
@@ -783,7 +854,7 @@ export function DriveWorkspace() {
             <div className="flex rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] p-0.5">
               <button
                 type="button"
-                onClick={() => setLayoutMode("grid")}
+                onClick={() => handleChangeLayoutMode("grid")}
                 aria-label="Chế độ lưới"
                 className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-[background-color,color] duration-150 ${
                   layoutMode === "grid"
@@ -795,7 +866,7 @@ export function DriveWorkspace() {
               </button>
               <button
                 type="button"
-                onClick={() => setLayoutMode("list")}
+                onClick={() => handleChangeLayoutMode("list")}
                 aria-label="Chế độ danh sách"
                 className={`flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-[background-color,color] duration-150 ${
                   layoutMode === "list"
@@ -1238,6 +1309,7 @@ export function DriveWorkspace() {
                 externalQuery={aiExternalQuery}
                 turns={aiTurns}
                 onTurnsChange={setAiTurns}
+                onClearHistory={handleClearAiHistory}
               />
             )}
             {rightPane === "preview" && (

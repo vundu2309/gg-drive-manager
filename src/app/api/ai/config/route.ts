@@ -1,15 +1,19 @@
 import { connection, NextRequest, NextResponse } from "next/server";
 import { getPublicAiConfig, saveAiConfigCookie } from "@/lib/ai-config";
+import { getStoredGoogleSession } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function GET() {
   await connection();
-  const config = await getPublicAiConfig();
+  const session = await getStoredGoogleSession();
+  const config = await getPublicAiConfig(session?.user?.email);
   return NextResponse.json(config);
 }
 
 export async function POST(request: NextRequest) {
   try {
+    const session = await getStoredGoogleSession();
+    const userEmail = session?.user?.email;
     const body = (await request.json()) as {
       provider?: AiProviderId;
       geminiApiKey?: string;
@@ -21,22 +25,25 @@ export async function POST(request: NextRequest) {
       ollamaEmbedModel?: string;
     };
 
-    await saveAiConfigCookie({
-      provider: body.provider,
-      ...(body.geminiApiKey ? { geminiApiKey: body.geminiApiKey.trim() } : {}),
-      ...(body.geminiModel ? { geminiModel: body.geminiModel.trim() } : {}),
-      ...(body.openAiApiKey ? { openAiApiKey: body.openAiApiKey.trim() } : {}),
-      ...(body.openAiModel ? { openAiModel: body.openAiModel.trim() } : {}),
-      ...(body.ollamaBaseUrl
-        ? { ollamaBaseUrl: body.ollamaBaseUrl.trim().replace(/\/$/, "") }
-        : {}),
-      ...(body.ollamaModel ? { ollamaModel: body.ollamaModel.trim() } : {}),
-      ...(body.ollamaEmbedModel !== undefined
-        ? { ollamaEmbedModel: body.ollamaEmbedModel.trim() }
-        : {}),
-    });
+    await saveAiConfigCookie(
+      {
+        provider: body.provider,
+        ...(body.geminiApiKey ? { geminiApiKey: body.geminiApiKey.trim() } : {}),
+        ...(body.geminiModel ? { geminiModel: body.geminiModel.trim() } : {}),
+        ...(body.openAiApiKey ? { openAiApiKey: body.openAiApiKey.trim() } : {}),
+        ...(body.openAiModel ? { openAiModel: body.openAiModel.trim() } : {}),
+        ...(body.ollamaBaseUrl
+          ? { ollamaBaseUrl: body.ollamaBaseUrl.trim().replace(/\/$/, "") }
+          : {}),
+        ...(body.ollamaModel ? { ollamaModel: body.ollamaModel.trim() } : {}),
+        ...(body.ollamaEmbedModel !== undefined
+          ? { ollamaEmbedModel: body.ollamaEmbedModel.trim() }
+          : {}),
+      },
+      userEmail
+    );
 
-    const updated = await getPublicAiConfig();
+    const updated = await getPublicAiConfig(userEmail);
     return NextResponse.json(updated);
   } catch (err) {
     console.error("POST /api/ai/config error:", err);

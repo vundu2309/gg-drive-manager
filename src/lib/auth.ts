@@ -117,8 +117,8 @@ export async function getAuthenticatedOAuthClient() {
 
 export async function getSessionInfo(): Promise<DriveSessionInfo> {
   const oauthConfigured = isGoogleOAuthConfigured();
-  const ai = await getPublicAiConfig();
   const stored = oauthConfigured ? await getStoredGoogleSession() : null;
+  const ai = await getPublicAiConfig(stored?.user?.email);
 
   if (stored) {
     return {

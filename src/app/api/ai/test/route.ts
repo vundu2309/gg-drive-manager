@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getResolvedAiConfig } from "@/lib/ai-config";
+import { getStoredGoogleSession } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function POST(request: NextRequest) {
@@ -14,7 +15,8 @@ export async function POST(request: NextRequest) {
       ollamaModel?: string;
     };
 
-    const saved = await getResolvedAiConfig();
+    const session = await getStoredGoogleSession();
+    const saved = await getResolvedAiConfig(session?.user?.email);
     const provider = body.provider || saved.provider;
     const started = Date.now();
 

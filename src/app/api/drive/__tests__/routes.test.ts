@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 // Mock auth so route handlers run cleanly in Demo Mode without Next.js cookies() context
 vi.mock("@/lib/auth", () => ({
   getAuthenticatedOAuthClient: vi.fn().mockResolvedValue(null),
+  getStoredGoogleSession: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock("@/lib/ai-config", () => ({
