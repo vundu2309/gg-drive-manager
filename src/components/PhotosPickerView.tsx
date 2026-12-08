@@ -36,6 +36,10 @@ export function PhotosPickerView({
   const [polling, setPolling] = useState(false);
   const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
   const [savingAll, setSavingAll] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -145,12 +149,17 @@ export function PhotosPickerView({
     const unsaved = items.filter((i) => !i.savedToDriveId);
     if (unsaved.length === 0) return;
     setSavingAll(true);
+    setSaveProgress({ done: 0, total: unsaved.length });
     try {
+      let done = 0;
       for (const item of unsaved) {
         await handleSaveItem(item);
+        done++;
+        setSaveProgress({ done, total: unsaved.length });
       }
     } finally {
       setSavingAll(false);
+      setTimeout(() => setSaveProgress(null), 2400);
     }
   }
 
@@ -181,6 +190,40 @@ export function PhotosPickerView({
 
   return (
     <div className="space-y-5">
+      {/* Batch Save Progress Bar */}
+      {saveProgress && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3">
+          <div className="flex items-center justify-between text-[12.5px] font-medium text-blue-900">
+            <span>
+              Đang lưu ảnh từ Google Photos sang Google Drive ({saveProgress.done}/
+              {saveProgress.total})
+            </span>
+            <span className="font-mono text-[11.5px] font-semibold tabular-nums text-blue-700">
+              {Math.round((saveProgress.done / Math.max(1, saveProgress.total)) * 100)}%
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-valuenow={Math.round(
+              (saveProgress.done / Math.max(1, saveProgress.total)) * 100
+            )}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-blue-200/70"
+          >
+            <div
+              className="h-full rounded-full bg-[#2563EB] transition-[width] duration-200"
+              style={{
+                width: `${Math.max(
+                  4,
+                  Math.round((saveProgress.done / Math.max(1, saveProgress.total)) * 100)
+                )}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E7E6E2] bg-[#FAF9F7] p-4">
         <div className="min-w-0">

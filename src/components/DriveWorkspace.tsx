@@ -45,6 +45,10 @@ import {
 import { AiSettingsModal } from "@/components/AiSettingsModal";
 import { PhotosPickerView } from "@/components/PhotosPickerView";
 import {
+  TaskProgressTray,
+  type ProgressTask,
+} from "@/components/TaskProgressTray";
+import {
   MoveModal,
   NewFolderModal,
   OAuthSetupModal,
@@ -189,8 +193,10 @@ export function DriveWorkspace() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Toasts
+  // Toasts & Task Progress Bars
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [tasks, setTasks] = useState<ProgressTask[]>([]);
+  const [listLoadProgress, setListLoadProgress] = useState<number | null>(null);
 
   const pushToast = useCallback(
     (text: string, tone: "default" | "error" = "default") => {
@@ -203,25 +209,66 @@ export function DriveWorkspace() {
     []
   );
 
-  const fetchSession = useCallback(async () => {
-    try {
-      const res = await fetch("/api/auth/session");
-      if (res.ok) {
-        const data = (await res.json()) as DriveSessionInfo;
-        if (data.mode !== "google") {
-          window.location.assign("/login?authError=session_expired");
-          return;
-        }
-        setSession(data);
-      }
-    } catch {
-      // Ignore transient network hiccup
-    }
+  const dismissTask = useCallback((id: string) => {
+    setTasks((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const startTask = useCallback(
+    (label: string, detail?: string, initialProgress = 12): string => {
+      const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setTasks((prev) => [
+        ...prev.slice(-3),
+        { id, label, detail, progress: initialProgress, status: "running" },
+      ]);
+      return id;
+    },
+    []
+  );
+
+  const updateTask = useCallback(
+    (id: string, patch: Partial<Omit<ProgressTask, "id">>) => {
+      setTasks((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, ...patch } : t))
+      );
+    },
+    []
+  );
+
+  const finishTask = useCallback((id: string, detail?: string) => {
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === id
+          ? { ...t, progress: 100, status: "done", detail: detail ?? t.detail }
+          : t
+      )
+    );
+    setTimeout(() => {
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+    }, 2600);
+  }, []);
+
+  const failTask = useCallback((id: string, detail?: string) => {
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === id
+          ? { ...t, status: "error", detail: detail ?? t.detail }
+          : t
+      )
+    );
+    setTimeout(() => {
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
   }, []);
 
   const fetchFiles = useCallback(async () => {
     if (activeView === "photos") return;
     setLoading(true);
+    setListLoadProgress(20);
+    const tick = setInterval(() => {
+      setListLoadProgress((prev) =>
+        prev !== null && prev < 85 ? Math.min(85, prev + 14) : prev
+      );
+    }, 180);
     try {
       const params = new URLSearchParams({
         view: activeView,
@@ -233,7 +280,12 @@ export function DriveWorkspace() {
         params.set("q", searchQuery.trim());
       }
       const res = await fetch(`/api/drive/files?${params.toString()}`);
+      if (res.status === 401) {
+        window.location.assign("/login?authError=session_expired");
+        return;
+      }
       if (!res.ok) throw new Error("fetch_failed");
+      setListLoadProgress(92);
       const data = await res.json();
       setItems(data.items || []);
       setBreadcrumbs(data.breadcrumbs || [{ id: "root", name: "Drive của tôi" }]);
@@ -242,10 +294,13 @@ export function DriveWorkspace() {
         if (!prev) return null;
         return (data.items || []).find((i: DriveItem) => i.id === prev.id) || prev;
       });
+      setListLoadProgress(100);
     } catch {
       pushToast("Không thể tải danh sách tệp.", "error");
     } finally {
+      clearInterval(tick);
       setLoading(false);
+      setTimeout(() => setListLoadProgress(null), 320);
     }
   }, [activeView, folderId, sortBy, sortDir, searchQuery, pushToast]);
 
@@ -448,60 +503,107 @@ export function DriveWorkspace() {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
+    const totalSize = files.reduce((acc, f) => acc + f.size, 0);
+    const label =
+      files.length === 1
+        ? `Tải lên "${files[0].name}"`
+        : `Tải lên ${files.length} tệp`;
+    const taskId = startTask(
+      label,
+      `0 / ${formatBytes(totalSize)}`,
+      2
+    );
+
     setUploading(true);
     try {
       const formData = new FormData();
       formData.append("parentId", activeView === "my-drive" ? folderId : "root");
       files.forEach((f) => formData.append("files", f));
 
-      const res = await fetch("/api/drive/files", {
-        method: "POST",
-        body: formData,
-      });
-      if (!res.ok) throw new Error("upload_failed");
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/drive/files");
 
-      pushToast(
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 95));
+            updateTask(taskId, {
+              progress: pct,
+              detail: `${formatBytes(ev.loaded)} / ${formatBytes(ev.total)}`,
+            });
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error("upload_failed"));
+          }
+        };
+        xhr.onerror = () => reject(new Error("upload_network_error"));
+        xhr.send(formData);
+      });
+
+      updateTask(taskId, {
+        progress: 98,
+        detail: "Đang cập nhật danh sách Drive...",
+      });
+      await fetchFiles();
+      finishTask(
+        taskId,
         files.length === 1
           ? `Đã tải lên "${files[0].name}"`
           : `Đã tải lên ${files.length} tệp`
       );
-      await fetchFiles();
     } catch {
-      pushToast("Lỗi khi tải tệp lên.", "error");
+      failTask(taskId, "Lỗi khi tải tệp lên.");
     } finally {
       setUploading(false);
     }
   }
 
   async function handleCreateFolder(name: string) {
-    const res = await fetch("/api/drive/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        parentId: activeView === "my-drive" ? folderId : "root",
-      }),
-    });
-    if (!res.ok) {
-      pushToast("Không thể tạo thư mục.", "error");
-      return;
+    const taskId = startTask(`Tạo thư mục "${name}"`, "Đang khởi tạo...", 25);
+    try {
+      const res = await fetch("/api/drive/files", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          parentId: activeView === "my-drive" ? folderId : "root",
+        }),
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể tạo thư mục.");
+        return;
+      }
+      updateTask(taskId, { progress: 75, detail: "Đang làm mới thư mục..." });
+      await fetchFiles();
+      finishTask(taskId, "Hoàn tất");
+    } catch {
+      failTask(taskId, "Lỗi kết nối khi tạo thư mục.");
     }
-    pushToast(`Đã tạo thư mục "${name}"`);
-    await fetchFiles();
   }
 
   async function handleRename(id: string, newName: string) {
-    const res = await fetch(`/api/drive/files/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: newName }),
-    });
-    if (!res.ok) {
-      pushToast("Không thể đổi tên mục này.", "error");
-      return;
+    const taskId = startTask(`Đổi tên thành "${newName}"`, "Đang lưu...", 30);
+    try {
+      const res = await fetch(`/api/drive/files/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newName }),
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể đổi tên mục này.");
+        return;
+      }
+      updateTask(taskId, { progress: 80, detail: "Đang cập nhật..." });
+      await fetchFiles();
+      finishTask(taskId, "Đã đổi tên thành công");
+    } catch {
+      failTask(taskId, "Lỗi kết nối khi đổi tên.");
     }
-    pushToast(`Đã đổi tên thành "${newName}"`);
-    await fetchFiles();
   }
 
   async function openMoveModal(item: DriveItem) {
@@ -518,85 +620,185 @@ export function DriveWorkspace() {
   }
 
   async function handleMove(id: string, targetFolderId: string) {
-    const res = await fetch(`/api/drive/files/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targetFolderId }),
-    });
-    if (!res.ok) {
-      pushToast("Không thể di chuyển mục này.", "error");
-      return;
+    const taskId = startTask("Di chuyển tệp", "Đang cập nhật vị trí...", 30);
+    try {
+      const res = await fetch(`/api/drive/files/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetFolderId }),
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể di chuyển mục này.");
+        return;
+      }
+      updateTask(taskId, { progress: 80, detail: "Đang làm mới..." });
+      await fetchFiles();
+      finishTask(taskId, "Đã di chuyển thành công");
+    } catch {
+      failTask(taskId, "Lỗi kết nối khi di chuyển.");
     }
-    pushToast("Đã di chuyển mục thành công");
-    await fetchFiles();
   }
 
   async function handleToggleStar(item: DriveItem) {
-    const res = await fetch(`/api/drive/files/${item.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ starred: !item.starred }),
-    });
-    if (!res.ok) {
-      pushToast("Không thể cập nhật trạng thái sao.", "error");
-      return;
+    const taskId = startTask(
+      item.starred ? `Bỏ gắn sao "${item.name}"` : `Gắn sao "${item.name}"`,
+      "Đang cập nhật...",
+      35
+    );
+    try {
+      const res = await fetch(`/api/drive/files/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ starred: !item.starred }),
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể cập nhật trạng thái sao.");
+        return;
+      }
+      updateTask(taskId, { progress: 85 });
+      await fetchFiles();
+      finishTask(
+        taskId,
+        item.starred ? "Đã bỏ gắn sao" : "Đã thêm vào Có gắn sao"
+      );
+    } catch {
+      failTask(taskId, "Lỗi kết nối.");
     }
-    pushToast(item.starred ? "Đã bỏ gắn sao" : "Đã thêm vào Có gắn sao");
-    await fetchFiles();
   }
 
   async function handleTrash(item: DriveItem) {
-    const res = await fetch(`/api/drive/files/${item.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ trashed: true }),
-    });
-    if (!res.ok) {
-      pushToast("Không thể chuyển vào thùng rác.", "error");
-      return;
+    const taskId = startTask(
+      `Chuyển "${item.name}" vào thùng rác`,
+      "Đang xử lý...",
+      30
+    );
+    try {
+      const res = await fetch(`/api/drive/files/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trashed: true }),
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể chuyển vào thùng rác.");
+        return;
+      }
+      if (selectedItem?.id === item.id) {
+        setSelectedItem(null);
+        setRightPane(openedFromAi ? "ai" : "none");
+      }
+      updateTask(taskId, { progress: 80 });
+      await fetchFiles();
+      finishTask(taskId, "Đã chuyển vào thùng rác");
+    } catch {
+      failTask(taskId, "Lỗi kết nối.");
     }
-    if (selectedItem?.id === item.id) {
-      setSelectedItem(null);
-      setRightPane(openedFromAi ? "ai" : "none");
-    }
-    pushToast(`Đã chuyển "${item.name}" vào thùng rác`);
-    await fetchFiles();
   }
 
   async function handleRestore(item: DriveItem) {
-    const res = await fetch(`/api/drive/files/${item.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ trashed: false }),
-    });
-    if (!res.ok) {
-      pushToast("Không thể khôi phục tệp.", "error");
-      return;
+    const taskId = startTask(`Khôi phục "${item.name}"`, "Đang xử lý...", 30);
+    try {
+      const res = await fetch(`/api/drive/files/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trashed: false }),
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể khôi phục tệp.");
+        return;
+      }
+      updateTask(taskId, { progress: 80 });
+      await fetchFiles();
+      finishTask(taskId, "Đã khôi phục thành công");
+    } catch {
+      failTask(taskId, "Lỗi kết nối.");
     }
-    pushToast(`Đã khôi phục "${item.name}"`);
-    await fetchFiles();
   }
 
   async function handleDeletePermanent(item: DriveItem) {
-    const res = await fetch(`/api/drive/files/${item.id}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) {
-      pushToast("Không thể xóa vĩnh viễn tệp.", "error");
-      return;
+    const taskId = startTask(
+      `Xóa vĩnh viễn "${item.name}"`,
+      "Đang xóa khỏi Google Drive...",
+      30
+    );
+    try {
+      const res = await fetch(`/api/drive/files/${item.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        failTask(taskId, "Không thể xóa vĩnh viễn tệp.");
+        return;
+      }
+      if (selectedItem?.id === item.id) {
+        setSelectedItem(null);
+        setRightPane("none");
+      }
+      updateTask(taskId, { progress: 80 });
+      await fetchFiles();
+      finishTask(taskId, "Đã xóa vĩnh viễn");
+    } catch {
+      failTask(taskId, "Lỗi kết nối.");
     }
-    if (selectedItem?.id === item.id) {
-      setSelectedItem(null);
-      setRightPane("none");
-    }
-    pushToast(`Đã xóa vĩnh viễn "${item.name}"`);
-    await fetchFiles();
   }
 
-  function handleDownload(item: DriveItem) {
+  async function handleDownload(item: DriveItem) {
     if (item.isFolder) return;
-    window.location.href = `/api/drive/files/${item.id}/download`;
-    pushToast(`Đang tải xuống "${item.name}"`);
+    const taskId = startTask(
+      `Tải xuống "${item.name}"`,
+      item.size > 0 ? `0 / ${formatBytes(item.size)}` : "Đang kết nối...",
+      5
+    );
+    try {
+      const res = await fetch(`/api/drive/files/${item.id}/download`);
+      if (!res.ok) throw new Error("download_failed");
+
+      const headerLen = Number(res.headers.get("content-length") || 0);
+      const total = headerLen > 0 ? headerLen : item.size;
+      const reader = res.body?.getReader();
+
+      let blob: Blob;
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            received += value.length;
+            const pct =
+              total > 0
+                ? Math.min(99, Math.round((received / total) * 100))
+                : Math.min(92, 15 + Math.round(received / 250_000));
+            updateTask(taskId, {
+              progress: pct,
+              detail:
+                total > 0
+                  ? `${formatBytes(received)} / ${formatBytes(total)}`
+                  : `Đã tải ${formatBytes(received)}`,
+            });
+          }
+        }
+        blob = new Blob(chunks as BlobPart[], {
+          type: res.headers.get("content-type") || item.mimeType || "application/octet-stream",
+        });
+      } else {
+        updateTask(taskId, { progress: 70 });
+        blob = await res.blob();
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = item.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+      finishTask(taskId, "Tải xuống hoàn tất");
+    } catch {
+      failTask(taskId, "Không thể tải xuống tệp.");
+    }
   }
 
   function handleConnectGoogle() {
@@ -733,7 +935,23 @@ export function DriveWorkspace() {
       )}
 
       {/* Main Workspace Surface */}
-      <main className="flex min-w-0 flex-1 flex-col bg-white md:my-2 md:mr-2 md:rounded-2xl md:border md:border-[#E7E6E2]">
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-white md:my-2 md:mr-2 md:rounded-2xl md:border md:border-[#E7E6E2]">
+        {/* Top Workspace Loading Progress Bar */}
+        {listLoadProgress !== null && (
+          <div
+            role="progressbar"
+            aria-valuenow={listLoadProgress}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Đang tải danh sách tệp"
+            className="absolute left-0 right-0 top-0 z-30 h-[3px] bg-blue-100/70"
+          >
+            <div
+              className="h-full bg-[#2563EB] transition-[width] duration-200"
+              style={{ width: `${listLoadProgress}%` }}
+            />
+          </div>
+        )}
         {/* Mobile-First Unified Top Header */}
         <header className="flex items-center justify-between gap-2 border-b border-[#E7E6E2] px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
           {/* Left: Mobile menu + Unified Smart Search Bar */}
@@ -1520,8 +1738,11 @@ export function DriveWorkspace() {
         onClose={() => setOauthSetupOpen(false)}
       />
 
+      {/* Per-Task Progress % Tray */}
+      <TaskProgressTray tasks={tasks} onDismiss={dismissTask} />
+
       {/* Toast Stack */}
-      <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2">
+      <div className="pointer-events-none fixed bottom-20 left-3 right-3 z-40 flex flex-col gap-2 sm:bottom-5 sm:left-auto sm:right-5">
         {toasts.map((t) => (
           <div
             key={t.id}

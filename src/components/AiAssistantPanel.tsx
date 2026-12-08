@@ -216,6 +216,7 @@ export function AiAssistantPanel({
   const [syncingIndex, setSyncingIndex] = useState(false);
   const [analyzingMedia, setAnalyzingMedia] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncProgress, setSyncProgress] = useState<number | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [collapsedReasoningIds, setCollapsedReasoningIds] = useState<Record<string, boolean>>({});
   const stopAnalyzeRef = useRef(false);
@@ -287,20 +288,35 @@ export function AiAssistantPanel({
 
   async function handleSyncVectorIndex() {
     setSyncingIndex(true);
-    setSyncNotice(null);
+    setSyncNotice("Đang đồng bộ Vector Index vào pgvector...");
+    setSyncProgress(12);
+    const tick = setInterval(() => {
+      setSyncProgress((prev) =>
+        prev !== null && prev < 88 ? Math.min(88, prev + 9) : prev
+      );
+    }, 350);
     try {
       const res = await fetch("/api/ai/sync-index", { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
+        setSyncProgress(null);
         setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
       } else {
+        const ready = data.alreadyIndexed + data.newlyIndexed;
+        const pct =
+          data.totalFiles > 0
+            ? Math.min(100, Math.round((ready / data.totalFiles) * 100))
+            : 100;
+        setSyncProgress(pct);
         setSyncNotice(
-          `pgvector: ${data.alreadyIndexed + data.newlyIndexed}/${data.totalFiles} tệp sẵn sàng (+${data.newlyIndexed} mới)`
+          `pgvector: ${ready}/${data.totalFiles} tệp sẵn sàng (+${data.newlyIndexed} mới)`
         );
       }
     } catch {
+      setSyncProgress(null);
       setSyncNotice("Lỗi kết nối khi đồng bộ Vector Index.");
     } finally {
+      clearInterval(tick);
       setSyncingIndex(false);
     }
   }
@@ -313,6 +329,7 @@ export function AiAssistantPanel({
 
     setAnalyzingMedia(true);
     stopAnalyzeRef.current = false;
+    setSyncProgress(5);
     setSyncNotice("Đang khởi động Gemini quét nội dung Ảnh & Video...");
 
     try {
@@ -326,12 +343,20 @@ export function AiAssistantPanel({
         });
         const data = await res.json();
         if (!res.ok) {
+          setSyncProgress(null);
           setSyncNotice(data.error || "Không thể quét nội dung Ảnh/Video.");
           break;
         }
 
         const doneCount = data.alreadyCaptioned + data.analyzedNow;
+        const pct =
+          data.totalMedia > 0
+            ? Math.min(100, Math.round((doneCount / data.totalMedia) * 100))
+            : 100;
+        setSyncProgress(pct);
+
         if (data.remaining === 0 || data.analyzedNow === 0) {
+          setSyncProgress(100);
           setSyncNotice(
             `Hoàn tất: AI đã hiểu nội dung ${doneCount}/${data.totalMedia} ảnh & video (đã lưu vào pgvector).`
           );
@@ -348,6 +373,7 @@ export function AiAssistantPanel({
         );
       }
     } catch {
+      setSyncProgress(null);
       setSyncNotice("Lỗi kết nối khi quét nội dung Ảnh/Video.");
     } finally {
       setAnalyzingMedia(false);
@@ -477,15 +503,42 @@ export function AiAssistantPanel({
       {/* Scrollable Conversation Area */}
       <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {syncNotice && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] text-emerald-800">
-            <span>{syncNotice}</span>
-            <button
-              type="button"
-              onClick={() => setSyncNotice(null)}
-              className="cursor-pointer text-emerald-700 hover:text-emerald-950"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+          <div className="space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2.5 text-[12px] text-emerald-900">
+            <div className="flex items-start justify-between gap-2">
+              <span className="leading-snug">{syncNotice}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {syncProgress !== null && (
+                  <span className="font-mono text-[11px] font-semibold tabular-nums text-emerald-700">
+                    {syncProgress}%
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSyncNotice(null);
+                    setSyncProgress(null);
+                  }}
+                  aria-label="Đóng thông báo tiến độ"
+                  className="cursor-pointer text-emerald-700 hover:text-emerald-950"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            {syncProgress !== null && (
+              <div
+                role="progressbar"
+                aria-valuenow={syncProgress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                className="h-1.5 w-full overflow-hidden rounded-full bg-emerald-200/70"
+              >
+                <div
+                  className="h-full rounded-full bg-emerald-600 transition-[width] duration-200"
+                  style={{ width: `${Math.max(4, syncProgress)}%` }}
+                />
+              </div>
+            )}
           </div>
         )}
 
