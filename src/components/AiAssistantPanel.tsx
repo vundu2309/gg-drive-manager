@@ -15,7 +15,6 @@ import {
   ChevronDown,
   Cpu,
   Database,
-  Film,
   Loader2,
   SendHorizontal,
   Settings2,
@@ -239,15 +238,13 @@ export function AiAssistantPanel({
   onMessageCountChange,
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
-  const [syncingIndex, setSyncingIndex] = useState(false);
-  const [analyzingMedia, setAnalyzingMedia] = useState(false);
+  const [syncingAi, setSyncingAi] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [collapsedReasoningIds, setCollapsedReasoningIds] = useState<Record<string, boolean>>({});
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
-  const stopAnalyzeRef = useRef(false);
   const stopSyncRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -315,22 +312,24 @@ export function AiAssistantPanel({
     }
   }, [open]);
 
-  async function handleSyncVectorIndex() {
-    if (syncingIndex) {
+  async function handleUnifiedAiSync() {
+    if (syncingAi) {
       stopSyncRef.current = true;
       return;
     }
 
-    setSyncingIndex(true);
+    setSyncingAi(true);
     stopSyncRef.current = false;
-    setSyncNotice("Đang kiểm tra và đồng bộ từng lô Vector lên pgvector...");
     setSyncProgress(0);
+    setSyncNotice("Bước 1/2 · Đang đồng bộ danh mục tệp lên pgvector...");
 
     try {
-      let loops = 0;
-      let totalNewlyIndexed = 0;
-      while (!stopSyncRef.current && loops < 30) {
-        loops++;
+      // Stage 1 (0% -> 40%): Fast metadata/text vector index across all files (batches of 80)
+      let stage1Loops = 0;
+      let totalFilesCount = 0;
+      let readyFilesCount = 0;
+      while (!stopSyncRef.current && stage1Loops < 30) {
+        stage1Loops++;
         const res = await fetch("/api/ai/sync-index", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -342,12 +341,11 @@ export function AiAssistantPanel({
           const readySoFar = Number(data.alreadyIndexed || 0);
           const total = Number(data.totalFiles || 0);
           if (total > 0) {
-            setSyncProgress(Math.min(100, Math.round((readySoFar / total) * 100)));
+            setSyncProgress(Math.min(40, Math.round((readySoFar / total) * 40)));
           }
-          // Wait 21s (Voyage free tier is 3 RPM) with live countdown, cancellable by Stop
           for (let sec = 21; sec > 0 && !stopSyncRef.current; sec--) {
             setSyncNotice(
-              `pgvector: đã lưu ${readySoFar}/${total} tệp · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
+              `Bước 1/2 (${readySoFar}/${total} tệp) · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
             );
             await new Promise((r) => setTimeout(r, 1000));
           }
@@ -356,55 +354,41 @@ export function AiAssistantPanel({
 
         if (!res.ok) {
           setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
-          break;
+          return;
         }
 
-        totalNewlyIndexed += Number(data.newlyIndexed || 0);
-        const ready =
+        readyFilesCount =
           Number(data.alreadyIndexed || 0) + Number(data.newlyIndexed || 0);
-        const total = Number(data.totalFiles || 0);
-        const pct = total > 0 ? Math.min(100, Math.round((ready / total) * 100)) : 100;
-        setSyncProgress(pct);
+        totalFilesCount = Number(data.totalFiles || 0);
+        const stage1Pct =
+          totalFilesCount > 0
+            ? Math.min(40, Math.round((readyFilesCount / totalFilesCount) * 40))
+            : 40;
+        setSyncProgress(stage1Pct);
 
         if (data.remaining === 0 || data.newlyIndexed === 0) {
-          setSyncNotice(
-            `pgvector (${data.embedModel}): ${ready}/${total} tệp sẵn sàng (+${totalNewlyIndexed} mới)`
-          );
           break;
         }
 
         setSyncNotice(
-          `Đang đồng bộ pgvector: ${ready}/${total} tệp (còn ${data.remaining})...`
+          `Bước 1/2 · Đồng bộ tệp: ${readyFilesCount}/${totalFilesCount} (còn ${data.remaining})...`
         );
       }
 
       if (stopSyncRef.current) {
         setSyncNotice(
-          "Đã tạm dừng đồng bộ (các lô đã quét đã lưu vào Supabase, bấm lại để chạy tiếp)."
+          "Đã tạm dừng đồng bộ (tiến độ đã lưu vào Supabase, bấm lại để chạy tiếp)."
         );
+        return;
       }
-    } catch {
-      setSyncNotice("Lỗi kết nối khi đồng bộ Vector Index.");
-    } finally {
-      setSyncingIndex(false);
-    }
-  }
 
-  async function handleAnalyzeMedia() {
-    if (analyzingMedia) {
-      stopAnalyzeRef.current = true;
-      return;
-    }
+      // Stage 2 (40% -> 100%): Direct visual indexing for Images & Videos (Voyage Multimodal 3.5 / Vision)
+      setSyncProgress(40);
+      setSyncNotice("Bước 2/2 · Đang quét vector hình ảnh & video...");
 
-    setAnalyzingMedia(true);
-    stopAnalyzeRef.current = false;
-    setSyncProgress(0);
-    setSyncNotice("Đang khởi động quét vector hình ảnh & video...");
-
-    try {
-      let loops = 0;
-      while (!stopAnalyzeRef.current && loops < 40) {
-        loops++;
+      let stage2Loops = 0;
+      while (!stopSyncRef.current && stage2Loops < 40) {
+        stage2Loops++;
         const res = await fetch("/api/ai/analyze-media", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -414,13 +398,15 @@ export function AiAssistantPanel({
 
         if (res.status === 429 || data.rateLimited) {
           const doneSoFar = Number(data.alreadyCaptioned || 0);
-          const total = Number(data.totalMedia || 0);
-          if (total > 0) {
-            setSyncProgress(Math.min(100, Math.round((doneSoFar / total) * 100)));
+          const totalMedia = Number(data.totalMedia || 0);
+          if (totalMedia > 0) {
+            setSyncProgress(
+              40 + Math.min(60, Math.round((doneSoFar / totalMedia) * 60))
+            );
           }
-          for (let sec = 21; sec > 0 && !stopAnalyzeRef.current; sec--) {
+          for (let sec = 21; sec > 0 && !stopSyncRef.current; sec--) {
             setSyncNotice(
-              `Quét Media (${doneSoFar}/${total}) · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
+              `Bước 2/2 (${doneSoFar}/${totalMedia} ảnh/video) · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
             );
             await new Promise((r) => setTimeout(r, 1000));
           }
@@ -429,17 +415,18 @@ export function AiAssistantPanel({
 
         if (!res.ok) {
           setSyncNotice(data.error || "Không thể quét nội dung Ảnh/Video.");
-          break;
+          return;
         }
 
         const doneCount =
           Number(data.alreadyCaptioned || 0) + Number(data.analyzedNow || 0);
         const totalMedia = Number(data.totalMedia || 0);
-        const pct =
+        const totalPct =
           totalMedia > 0
-            ? Math.min(100, Math.round((doneCount / totalMedia) * 100))
+            ? 40 + Math.min(60, Math.round((doneCount / totalMedia) * 60))
             : 100;
-        setSyncProgress(pct);
+        setSyncProgress(totalPct);
+
         const engineLabel =
           data.mode === "voyage-multimodal"
             ? "Voyage Multimodal 3.5"
@@ -448,25 +435,25 @@ export function AiAssistantPanel({
         if (data.remaining === 0 || data.analyzedNow === 0) {
           setSyncProgress(100);
           setSyncNotice(
-            `Hoàn tất (${engineLabel}): đã lập chỉ mục hình ảnh ${doneCount}/${totalMedia} ảnh & video vào pgvector.`
+            `Hoàn tất (${engineLabel}): ${readyFilesCount}/${totalFilesCount} tệp & ${doneCount}/${totalMedia} ảnh/video đã sẵn sàng trong pgvector.`
           );
           break;
         }
 
         setSyncNotice(
-          `Đang quét ${engineLabel}: ${doneCount}/${totalMedia} (còn ${data.remaining})...`
+          `Bước 2/2 (${engineLabel}): ${doneCount}/${totalMedia} ảnh/video (còn ${data.remaining})...`
         );
       }
-      if (stopAnalyzeRef.current) {
+
+      if (stopSyncRef.current) {
         setSyncNotice(
-          "Đã tạm dừng quét (tiến độ đã lưu vào Supabase, bấm lại để quét tiếp)."
+          "Đã tạm dừng đồng bộ (tiến độ đã lưu vào Supabase, bấm lại để chạy tiếp)."
         );
       }
     } catch {
-      setSyncProgress(null);
-      setSyncNotice("Lỗi kết nối khi quét nội dung Ảnh/Video.");
+      setSyncNotice("Lỗi kết nối khi đồng bộ AI Vector Index.");
     } finally {
-      setAnalyzingMedia(false);
+      setSyncingAi(false);
     }
   }
 
@@ -536,50 +523,33 @@ export function AiAssistantPanel({
 
         <div className="flex items-center gap-1">
           {mode === "google" && aiConfig?.configured && (
-            <>
-              <button
-                type="button"
-                onClick={handleAnalyzeMedia}
-                title={
-                  analyzingMedia
-                    ? "Dừng quét nội dung Ảnh/Video"
-                    : "Dùng Gemini xem & lưu mô tả nội dung Ảnh/Video vào pgvector"
-                }
-                aria-label="Quét nội dung Ảnh và Video bằng AI"
-                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
-                  analyzingMedia
-                    ? "bg-indigo-50 text-indigo-600 hover:bg-indigo-100"
-                    : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
-                }`}
-              >
-                {analyzingMedia ? (
-                  <Square className="h-3.5 w-3.5 fill-indigo-600" />
-                ) : (
-                  <Film className="h-3.5 w-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleSyncVectorIndex}
-                title={
-                  syncingIndex
-                    ? "Tạm dừng đồng bộ Vector Index"
-                    : "Đồng bộ toàn bộ Vector Index lên Supabase pgvector"
-                }
-                aria-label="Đồng bộ AI Vector Index"
-                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
-                  syncingIndex
-                    ? "bg-emerald-50 text-emerald-600 hover:bg-emerald-100"
-                    : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
-                }`}
-              >
-                {syncingIndex ? (
-                  <Square className="h-3.5 w-3.5 fill-emerald-600" />
-                ) : (
+            <button
+              type="button"
+              onClick={handleUnifiedAiSync}
+              title={
+                syncingAi
+                  ? "Tạm dừng đồng bộ AI"
+                  : "Đồng bộ toàn bộ tệp & quét ảnh/video lên pgvector"
+              }
+              aria-label="Đồng bộ AI Vector và Ảnh/Video"
+              className={`flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium transition-colors ${
+                syncingAi
+                  ? "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                  : "text-[#52525B] hover:bg-zinc-100 hover:text-[#18181B]"
+              }`}
+            >
+              {syncingAi ? (
+                <>
+                  <Square className="h-3 w-3 fill-indigo-600 text-indigo-600" />
+                  <span>Dừng</span>
+                </>
+              ) : (
+                <>
                   <Database className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </>
+                  <span className="hidden sm:inline">Đồng bộ AI</span>
+                </>
+              )}
+            </button>
           )}
           {messages.length > 0 && (
             <button
