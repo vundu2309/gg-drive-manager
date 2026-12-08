@@ -803,24 +803,25 @@ export async function analyzeAndIndexMediaBatch(
     embedModelKey
   );
   const pending = mediaFiles.filter((f) => !captionedSet.has(f.id));
-  const batch = pending.slice(0, Math.max(1, Math.min(batchSize, 6)));
+  const maxBatch = useVoyageMultimodal ? 16 : 6;
+  const batch = pending.slice(0, Math.max(1, Math.min(batchSize, maxBatch)));
 
-  // Fast, direct visual vector path: Voyage Multimodal 3.5 (embeds images & videos directly without Gemini text captioning!)
+  // Fast, direct visual vector path: Voyage Multimodal 3.5 (embeds images & video thumbnails directly!)
   if (useVoyageMultimodal) {
-    const loadedItems: Array<{ file: DriveItem; media: LoadedMediaForAi }> = [];
-    for (const file of batch) {
-      const media = await mediaLoader(file);
-      if (media && media.base64) {
-        loadedItems.push({ file, media });
-      }
-    }
+    const loadedItems: Array<{ file: DriveItem; media: LoadedMediaForAi | null }> = [];
+    await Promise.all(
+      batch.map(async (file) => {
+        const media = await mediaLoader(file);
+        loadedItems.push({ file, media: media && media.base64 ? media : null });
+      })
+    );
 
     if (loadedItems.length === 0) {
       return {
         totalMedia: mediaFiles.length,
         alreadyCaptioned: mediaFiles.length - pending.length,
         analyzedNow: 0,
-        remaining: Math.max(0, pending.length - batch.length),
+        remaining: 0,
         analyzedNames: [],
         mode: "voyage-multimodal",
       };
@@ -834,8 +835,8 @@ export async function analyzeAndIndexMediaBatch(
     ]);
 
     const inputs = loadedItems.map(({ file, media }) => {
-      const cleanMime = media.mimeType.split(";")[0].trim().toLowerCase();
-      if (ALLOWED_IMAGE_MIMES.has(cleanMime)) {
+      const cleanMime = media ? media.mimeType.split(";")[0].trim().toLowerCase() : "";
+      if (media && ALLOWED_IMAGE_MIMES.has(cleanMime)) {
         return {
           content: [
             { type: "text", text: buildFileDocumentText(file) },
@@ -846,7 +847,7 @@ export async function analyzeAndIndexMediaBatch(
           ],
         };
       }
-      // Fallback to text-only input if media MIME isn't a supported image format
+      // Fallback to text-only input if thumbnail isn't available so progress never stalls
       return {
         content: [{ type: "text", text: buildFileDocumentText(file) }],
       };
@@ -905,7 +906,9 @@ export async function analyzeAndIndexMediaBatch(
           size: file.size,
           starred: file.starred,
           trashed: file.trashed,
-          contentExcerpt: `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`,
+          contentExcerpt: media
+            ? `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`
+            : `[Voyage Multimodal Text Vector]`,
           embedding: vectors[i],
         }))
       );
@@ -1070,13 +1073,19 @@ export async function searchDriveForAgent(params: {
 
     scored.sort((a, b) => b.combined - a.combined);
 
+    const isMultimodalModel = Boolean(
+      cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
+    );
+
     if (hasTopicTokens && scored.length > 0) {
       const topScore = scored[0].combined;
       const hasAnyLexical = scored.some((s) => s.lexical > 0);
-      // Drop irrelevant low-similarity tail so we don't return random noise
-      const minThreshold = hasAnyLexical
-        ? Math.max(0.56, topScore - 0.22)
-        : Math.max(0.54, topScore - 0.14);
+      // Cross-modal (text -> image) cosine similarities sit in 0.18–0.48, lower than text-to-text (0.55+)
+      const minThreshold = isMultimodalModel
+        ? Math.max(0.18, topScore - 0.12)
+        : hasAnyLexical
+          ? Math.max(0.56, topScore - 0.22)
+          : Math.max(0.54, topScore - 0.14);
       filtered = scored
         .filter((s) => s.lexical > 0 || s.combined >= minThreshold)
         .map((s) => ({ file: s.file, similarity: s.combined }));
@@ -1084,10 +1093,12 @@ export async function searchDriveForAgent(params: {
       filtered = scored.map((s) => ({ file: s.file, similarity: s.combined }));
     }
 
-    // Stage 2 Reranking with Voyage AI Cross-Encoder (rerank-2.5 / rerank-3)
+    // Stage 2 Reranking with Voyage AI Text Cross-Encoder (rerank-2.5 / rerank-3)
+    // Skip text-only reranking when using voyage-multimodal-3.5 so it NEVER discards visual-only image/video matches!
     if (
       cfg.voyageApiKey &&
       cfg.useVoyageRerank &&
+      !isMultimodalModel &&
       query.trim() &&
       filtered.length > 0
     ) {

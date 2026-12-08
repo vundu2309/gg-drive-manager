@@ -387,12 +387,12 @@ export function AiAssistantPanel({
       setSyncNotice("Bước 2/2 · Đang quét vector hình ảnh & video...");
 
       let stage2Loops = 0;
-      while (!stopSyncRef.current && stage2Loops < 40) {
+      while (!stopSyncRef.current && stage2Loops < 200) {
         stage2Loops++;
         const res = await fetch("/api/ai/analyze-media", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batchSize: 4 }),
+          body: JSON.stringify({ batchSize: 16 }),
         });
         const data = await res.json();
 
@@ -432,7 +432,7 @@ export function AiAssistantPanel({
             ? "Voyage Multimodal 3.5"
             : "AI Vision/Video";
 
-        if (data.remaining === 0 || data.analyzedNow === 0) {
+        if (data.remaining === 0) {
           setSyncProgress(100);
           setSyncNotice(
             `Hoàn tất (${engineLabel}): ${readyFilesCount}/${totalFilesCount} tệp & ${doneCount}/${totalMedia} ảnh/video đã sẵn sàng trong pgvector.`
@@ -754,7 +754,12 @@ export function AiAssistantPanel({
             }
 
             // Show ONLY files that the LLM actually confirmed in its text answer (eliminates unverified raw candidates!)
-            const citedFiles = allCandidateFiles.filter((f) => {
+            // Also check currentFiles as fallback for non-tool models (e.g. Ollama qwen2.5vl) so clickable file cards still render!
+            const lookupPool: Array<
+              DriveItem & { similarity?: number; cachedExcerpt?: string }
+            > =
+              allCandidateFiles.length > 0 ? allCandidateFiles : currentFiles;
+            const citedFiles = lookupPool.filter((f) => {
               const lowerName = f.name.toLowerCase();
               const stem = lowerName.replace(/\.[^.]+$/, "");
               return (

@@ -262,11 +262,39 @@ export async function POST(request: NextRequest) {
             ];
             preFetchedContextBlock = `\n\n[Dữ liệu tệp đã kiểm tra trực tiếp cho câu hỏi này]\n- Tên tệp: ${mentionedFile.name} (${mentionedFile.mimeType}, ${(mentionedFile.size / (1024 * 1024)).toFixed(2)} MB)\n- Nội dung phân tích (${inspected.source}): ${inspected.content}`;
           } else {
+            // For short follow-ups ("có ảnh nào gần giống không?"), merge with previous user turn for better search recall
+            const userTexts = uiMessages
+              .filter((m) => m.role === "user")
+              .map((m) =>
+                (m.parts || [])
+                  .filter((p): p is { type: "text"; text: string } => p.type === "text")
+                  .map((p) => p.text)
+                  .join(" ")
+                  .trim()
+              )
+              .filter(Boolean);
+            const prevUserQ =
+              userTexts.length >= 2 ? userTexts[userTexts.length - 2] : "";
+            const effectiveQuery =
+              prevUserQ &&
+              /gần giống|tương tự|còn nữa|thử lại|khác không|nữa không/i.test(userQuery)
+                ? `${prevUserQ} ${userQuery}`
+                : userQuery;
+
+            const wantsImage = /ảnh|hình|meme|photo|image|png|jpg/i.test(effectiveQuery);
+            const wantsVideo = /video|clip|mp4|phim/i.test(effectiveQuery);
+            const inferredType =
+              wantsImage && !wantsVideo
+                ? "image"
+                : wantsVideo && !wantsImage
+                  ? "video"
+                  : "all";
+
             const searchRes = await searchDriveForAgent({
-              query: userQuery,
+              query: effectiveQuery,
               files: allFiles,
               userEmail,
-              fileType: "all",
+              fileType: inferredType,
               sortBy: "relevance",
               limit: 8,
             });
@@ -283,7 +311,7 @@ export async function POST(request: NextRequest) {
             if (searchRes.items.length > 0) {
               const lines = searchRes.items.map(
                 (f, i) =>
-                  `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB)${f.cachedExcerpt ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 200)}` : ""}`
+                  `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, độ khớp: ${f.similarity ?? 0}%)${f.cachedExcerpt && !f.cachedExcerpt.startsWith("[Voyage Multimodal") ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 500)}` : ""}`
               );
               preFetchedContextBlock = `\n\n[Kết quả tìm kiếm liên quan từ Google Drive (tổng ${allFiles.length} tệp)]\n${lines.join("\n")}`;
             }
@@ -327,7 +355,10 @@ Nguyên tắc làm việc:
 4. TUYỆT ĐỐI KHÔNG tự bịa tên tệp hoặc lấy nhầm tệp từ chủ đề cũ không liên quan.`
         : `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
-Trả lời tự nhiên, ngắn gọn, chính xác bằng tiếng Việt dựa trên dữ liệu tệp được cung cấp dưới đây (KHÔNG bịa tên tệp).${preFetchedContextBlock}`,
+Trả lời tự nhiên, ngắn gọn, chính xác bằng tiếng Việt dựa trên dữ liệu tệp được cung cấp dưới đây.
+Lưu ý:
+- Luôn ghi chính xác tên tệp (ví dụ \`s-l1200.png\`) để giao diện tự hiển thị thẻ mở tệp bên dưới.
+- KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\` và KHÔNG bịa tên tệp ngoài danh sách.${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
         ? {
