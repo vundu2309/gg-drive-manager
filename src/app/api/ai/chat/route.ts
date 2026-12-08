@@ -298,18 +298,52 @@ export async function POST(request: NextRequest) {
               sortBy: "relevance",
               limit: 8,
             });
+            // On-the-fly visual verification for top uncaptioned image/video candidates using Ollama Vision (qwen2.5vl:7b)
+            // so the LLM actually SEES the top matching images instead of saying "not found" blindly!
+            const enrichedItems = [...searchRes.items];
+            const uncaptionedVisuals = enrichedItems
+              .filter(
+                (f) =>
+                  !f.isFolder &&
+                  (f.mimeType.startsWith("image/") ||
+                    f.mimeType.startsWith("video/")) &&
+                  (!f.cachedExcerpt ||
+                    f.cachedExcerpt.startsWith("[Voyage Multimodal"))
+              )
+              .slice(0, 3);
+
+            for (const candidate of uncaptionedVisuals) {
+              try {
+                const inspected = await inspectSingleFileForAgent({
+                  file: candidate,
+                  userEmail,
+                  question: effectiveQuery,
+                  contentLoader: (item) => driveService.readFileContentForAi(item),
+                  mediaLoader: (item) =>
+                    driveService.readMediaForAi(item, {
+                      preferVideoThumbnail: true,
+                    }),
+                });
+                if (inspected.source !== "metadata-only" && inspected.content) {
+                  candidate.cachedExcerpt = inspected.content;
+                }
+              } catch {
+                // Skip if a single visual inspection fails
+              }
+            }
+
             lastTotalScanned = searchRes.totalScanned;
             lastUsedEmbeddings = searchRes.usedEmbeddings;
             lastUsedPgVector = searchRes.usedPgVector;
-            lastToolMatches = searchRes.items.map((item) => ({
+            lastToolMatches = enrichedItems.map((item) => ({
               ...item,
               relevanceScore: item.similarity ?? 80,
               matchReason: item.cachedExcerpt
                 ? item.cachedExcerpt.slice(0, 120)
                 : "Khớp ngữ nghĩa",
             }));
-            if (searchRes.items.length > 0) {
-              const lines = searchRes.items.map(
+            if (enrichedItems.length > 0) {
+              const lines = enrichedItems.map(
                 (f, i) =>
                   `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, độ khớp: ${f.similarity ?? 0}%)${f.cachedExcerpt && !f.cachedExcerpt.startsWith("[Voyage Multimodal") ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 500)}` : ""}`
               );

@@ -49,6 +49,34 @@ function escapeDriveQuery(str: string): string {
   return str.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
+function upscaleGoogleThumbnail(url: string): string {
+  // Google Drive thumbnailLink defaults to =s220 (tiny); upgrade to =s1024 for sharp Vision OCR & detail recognition
+  if (/=s\d+/.test(url)) return url.replace(/=s\d+/, "=s1024");
+  if (/=w\d+-h\d+/.test(url)) return url.replace(/=w\d+-h\d+/, "=s1024");
+  return url;
+}
+
+async function fetchThumbnailBytes(
+  thumbnailLink: string
+): Promise<{ buf: Buffer; contentType: string } | null> {
+  const highRes = upscaleGoogleThumbnail(thumbnailLink);
+  const urls = highRes !== thumbnailLink ? [highRes, thumbnailLink] : [thumbnailLink];
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      const contentType = res.headers.get("content-type") || "image/jpeg";
+      if (buf.length > 0 && buf.length <= 2_500_000) {
+        return { buf, contentType };
+      }
+    } catch {
+      // Try fallback URL
+    }
+  }
+  return null;
+}
+
 export const driveService = {
   async listFiles(options: {
     folderId?: string;
@@ -417,20 +445,13 @@ export const driveService = {
 
       try {
         if (item.thumbnailLink) {
-          const thumbRes = await fetch(item.thumbnailLink, {
-            signal: AbortSignal.timeout(6000),
-          });
-          if (thumbRes.ok) {
-            const buf = Buffer.from(await thumbRes.arrayBuffer());
-            const contentType =
-              thumbRes.headers.get("content-type") || "image/jpeg";
-            if (buf.length > 0 && buf.length <= 1_500_000) {
-              return {
-                mimeType: contentType,
-                base64: buf.toString("base64"),
-                kind: "image",
-              };
-            }
+          const thumb = await fetchThumbnailBytes(item.thumbnailLink);
+          if (thumb) {
+            return {
+              mimeType: thumb.contentType,
+              base64: thumb.buf.toString("base64"),
+              kind: "image",
+            };
           }
         }
 
@@ -478,22 +499,15 @@ export const driveService = {
           }
         }
 
-        // Large video fallback: fetch representative thumbnail from Google Drive
+        // Video thumbnail fallback (or preferred for Voyage Multimodal / Ollama / OpenAI)
         if (item.thumbnailLink) {
-          const thumbRes = await fetch(item.thumbnailLink, {
-            signal: AbortSignal.timeout(6000),
-          });
-          if (thumbRes.ok) {
-            const buf = Buffer.from(await thumbRes.arrayBuffer());
-            const contentType =
-              thumbRes.headers.get("content-type") || "image/jpeg";
-            if (buf.length > 0 && buf.length <= 1_500_000) {
-              return {
-                mimeType: contentType,
-                base64: buf.toString("base64"),
-                kind: "video-thumbnail",
-              };
-            }
+          const thumb = await fetchThumbnailBytes(item.thumbnailLink);
+          if (thumb) {
+            return {
+              mimeType: thumb.contentType,
+              base64: thumb.buf.toString("base64"),
+              kind: "video-thumbnail",
+            };
           }
         }
       } catch {

@@ -248,7 +248,8 @@ export const supabaseStore = {
 
   async getCaptionedFileIds(
     email: string,
-    embedModel: string
+    embedModel: string,
+    requireRichCaption = false
   ): Promise<Set<string>> {
     const set = new Set<string>();
     const db = getSupabaseAdmin();
@@ -256,7 +257,7 @@ export const supabaseStore = {
 
     const { data, error } = await db
       .from("drive_file_embeddings")
-      .select("file_id")
+      .select("file_id, content_excerpt")
       .eq("user_email", normalizeEmail(email))
       .eq("embed_model", embedModel)
       .not("content_excerpt", "is", null)
@@ -264,6 +265,10 @@ export const supabaseStore = {
 
     if (error || !data) return set;
     for (const row of data) {
+      const excerpt = String(row.content_excerpt || "");
+      if (requireRichCaption && excerpt.startsWith("[Voyage Multimodal")) {
+        continue;
+      }
       set.add(String(row.file_id));
     }
     return set;

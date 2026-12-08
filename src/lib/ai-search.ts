@@ -798,23 +798,50 @@ export async function analyzeAndIndexMediaBatch(
     );
   });
 
+  const useOllamaVisionCaption = Boolean(
+    cfg.provider === "ollama" && cfg.ollamaBaseUrl && cfg.ollamaModel
+  );
   const captionedSet = await supabaseStore.getCaptionedFileIds(
     userEmail,
-    embedModelKey
+    embedModelKey,
+    useOllamaVisionCaption
   );
   const pending = mediaFiles.filter((f) => !captionedSet.has(f.id));
-  const maxBatch = useVoyageMultimodal ? 16 : 6;
+  // When Ollama Vision generates rich Vietnamese captions per image, keep batch small (3) to stay well under 60s
+  const maxBatch = useOllamaVisionCaption ? 3 : useVoyageMultimodal ? 16 : 6;
   const batch = pending.slice(0, Math.max(1, Math.min(batchSize, maxBatch)));
 
-  // Fast, direct visual vector path: Voyage Multimodal 3.5 (embeds images & video thumbnails directly!)
+  // Fast, direct visual vector path: Voyage Multimodal 3.5 (and optionally enriched with Ollama Vision Vietnamese captions!)
   if (useVoyageMultimodal) {
-    const loadedItems: Array<{ file: DriveItem; media: LoadedMediaForAi | null }> = [];
-    await Promise.all(
-      batch.map(async (file) => {
+    const loadedItems: Array<{
+      file: DriveItem;
+      media: LoadedMediaForAi | null;
+      caption?: string | null;
+    }> = [];
+
+    if (useOllamaVisionCaption) {
+      // Generate rich Vietnamese description per image using local Ollama Vision (e.g. qwen2.5vl:7b)
+      for (const file of batch) {
         const media = await mediaLoader(file);
-        loadedItems.push({ file, media: media && media.base64 ? media : null });
-      })
-    );
+        const validMedia = media && media.base64 ? media : null;
+        let caption: string | null = null;
+        if (validMedia && validMedia.mimeType.startsWith("image/")) {
+          caption = await captionMediaWithAi(file, validMedia, cfg);
+        }
+        loadedItems.push({ file, media: validMedia, caption });
+      }
+    } else {
+      await Promise.all(
+        batch.map(async (file) => {
+          const media = await mediaLoader(file);
+          loadedItems.push({
+            file,
+            media: media && media.base64 ? media : null,
+            caption: null,
+          });
+        })
+      );
+    }
 
     if (loadedItems.length === 0) {
       return {
@@ -834,12 +861,15 @@ export async function analyzeAndIndexMediaBatch(
       "image/gif",
     ]);
 
-    const inputs = loadedItems.map(({ file, media }) => {
+    const inputs = loadedItems.map(({ file, media, caption }) => {
       const cleanMime = media ? media.mimeType.split(";")[0].trim().toLowerCase() : "";
+      const docText = caption
+        ? buildFileDocumentText({ ...file, previewContent: caption })
+        : buildFileDocumentText(file);
       if (media && ALLOWED_IMAGE_MIMES.has(cleanMime)) {
         return {
           content: [
-            { type: "text", text: buildFileDocumentText(file) },
+            { type: "text", text: docText },
             {
               type: "image_base64",
               image_base64: `data:${cleanMime};base64,${media.base64}`,
@@ -849,7 +879,7 @@ export async function analyzeAndIndexMediaBatch(
       }
       // Fallback to text-only input if thumbnail isn't available so progress never stalls
       return {
-        content: [{ type: "text", text: buildFileDocumentText(file) }],
+        content: [{ type: "text", text: docText }],
       };
     });
 
@@ -898,7 +928,7 @@ export async function analyzeAndIndexMediaBatch(
       upserted = await supabaseStore.upsertDriveEmbeddings(
         userEmail,
         embedModelKey,
-        loadedItems.map(({ file, media }, i) => ({
+        loadedItems.map(({ file, media, caption }, i) => ({
           fileId: file.id,
           modifiedTime: file.modifiedTime,
           name: file.name,
@@ -906,9 +936,11 @@ export async function analyzeAndIndexMediaBatch(
           size: file.size,
           starred: file.starred,
           trashed: file.trashed,
-          contentExcerpt: media
-            ? `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`
-            : `[Voyage Multimodal Text Vector]`,
+          contentExcerpt: caption
+            ? caption
+            : media
+              ? `[Voyage Multimodal Visual Vector · ${media.kind || "media"}]`
+              : `[Voyage Multimodal Text Vector]`,
           embedding: vectors[i],
         }))
       );
@@ -1094,11 +1126,17 @@ export async function searchDriveForAgent(params: {
     }
 
     // Stage 2 Reranking with Voyage AI Text Cross-Encoder (rerank-2.5 / rerank-3)
-    // Skip text-only reranking when using voyage-multimodal-3.5 so it NEVER discards visual-only image/video matches!
+    // Run text rerank when NOT multimodal-only, OR when candidates already have rich text captions!
+    const hasRichTextCaptionsInPool = filtered
+      .slice(0, 20)
+      .some((e) => {
+        const ex = cachedExcerpts.get(e.file.id);
+        return Boolean(ex && !ex.startsWith("[Voyage Multimodal"));
+      });
     if (
       cfg.voyageApiKey &&
       cfg.useVoyageRerank &&
-      !isMultimodalModel &&
+      (!isMultimodalModel || hasRichTextCaptionsInPool) &&
       query.trim() &&
       filtered.length > 0
     ) {
