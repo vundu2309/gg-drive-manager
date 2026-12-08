@@ -375,9 +375,27 @@ export function DriveWorkspace() {
     }
   }
 
-  function handleClearAiHistory() {
-    if (session?.authenticated) {
-      fetch("/api/account/ai-history", { method: "DELETE" }).catch(() => {});
+  async function handleClearAiHistory() {
+    const taskId = startTask(
+      "Xóa lịch sử hội thoại AI",
+      "Đang xóa dữ liệu hội thoại...",
+      30
+    );
+    try {
+      if (session?.authenticated) {
+        const res = await fetch("/api/account/ai-history", {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          failTask(taskId, "Không thể xóa lịch sử hội thoại.");
+          return;
+        }
+      }
+      setAiTurns([]);
+      setAiMessageCount(0);
+      finishTask(taskId, "Đã xóa toàn bộ lịch sử hội thoại");
+    } catch {
+      failTask(taskId, "Lỗi kết nối khi xóa lịch sử hội thoại.");
     }
   }
 

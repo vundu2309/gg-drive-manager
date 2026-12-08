@@ -225,4 +225,46 @@ describe("AiAssistantPanel (Streaming Tool-Calling Agent)", () => {
       screen.getByText(/Người dùng muốn tìm video về cá/i)
     ).toBeInTheDocument();
   });
+
+  it("asks confirmation before clearing chat history and calls onClearHistory + setMessages([])", async () => {
+    const user = userEvent.setup();
+    const onClearHistory = vi.fn();
+
+    mockChatState.messages = [
+      {
+        id: "m-5",
+        role: "user",
+        parts: [{ type: "text", text: "xin chào" }],
+      },
+    ];
+
+    render(
+      <AiAssistantPanel
+        open
+        onClose={vi.fn()}
+        onSelectMatch={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        aiConfig={configuredAi}
+        currentFiles={googleDriveFiles}
+        mode="google"
+        onClearHistory={onClearHistory}
+      />
+    );
+
+    const trashBtn = screen.getByRole("button", {
+      name: /Xóa lịch sử hội thoại/i,
+    });
+    await user.click(trashBtn);
+
+    expect(
+      screen.getByText(/Xóa toàn bộ lịch sử hội thoại\?/i)
+    ).toBeInTheDocument();
+    expect(onClearHistory).not.toHaveBeenCalled();
+
+    const confirmBtn = screen.getByRole("button", { name: /^Xóa lịch sử$/i });
+    await user.click(confirmBtn);
+
+    expect(onClearHistory).toHaveBeenCalledTimes(1);
+    expect(setMessagesMock).toHaveBeenCalledWith([]);
+  });
 });

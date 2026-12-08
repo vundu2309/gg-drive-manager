@@ -17,11 +17,11 @@ import {
   Database,
   Film,
   Loader2,
-  RotateCcw,
   SendHorizontal,
   Settings2,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 import { FileIcon } from "@/components/FileIcon";
@@ -48,7 +48,7 @@ interface AiAssistantPanelProps {
   mode: "google" | "demo";
   externalQuery?: { id: number; text: string } | null;
   hydratedHistory?: AiChatTurn[];
-  onClearHistory?: () => void;
+  onClearHistory?: () => void | Promise<void>;
   onMessageCountChange?: (count: number) => void;
 }
 
@@ -245,6 +245,8 @@ export function AiAssistantPanel({
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
   const [collapsedReasoningIds, setCollapsedReasoningIds] = useState<Record<string, boolean>>({});
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
   const stopAnalyzeRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -406,6 +408,24 @@ export function AiAssistantPanel({
     }
   }
 
+  async function handleConfirmClearHistory() {
+    setClearingHistory(true);
+    try {
+      if (isStreaming) {
+        stop();
+      }
+      await onClearHistory?.();
+      setMessages([]);
+      setExpandedToolIds({});
+      setCollapsedReasoningIds({});
+      setConfirmClearOpen(false);
+      setSyncProgress(null);
+      setSyncNotice("Đã xóa toàn bộ lịch sử hội thoại.");
+    } finally {
+      setClearingHistory(false);
+    }
+  }
+
   function handleSend(textToSend?: string) {
     const q = (textToSend ?? input).trim();
     if (!q || isStreaming) return;
@@ -495,15 +515,16 @@ export function AiAssistantPanel({
           {messages.length > 0 && (
             <button
               type="button"
-              onClick={() => {
-                setMessages([]);
-                onClearHistory?.();
-              }}
-              title="Cuộc hội thoại mới (xóa lịch sử)"
-              aria-label="Cuộc hội thoại mới"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B]"
+              onClick={() => setConfirmClearOpen((prev) => !prev)}
+              title="Xóa lịch sử hội thoại"
+              aria-label="Xóa lịch sử hội thoại"
+              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                confirmClearOpen
+                  ? "bg-rose-50 text-rose-600"
+                  : "text-[#71717A] hover:bg-rose-50 hover:text-rose-600"
+              }`}
             >
-              <RotateCcw className="h-3.5 w-3.5" />
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
           <button
@@ -525,6 +546,32 @@ export function AiAssistantPanel({
           </button>
         </div>
       </div>
+
+      {/* Inline Clear History Confirmation Bar */}
+      {confirmClearOpen && (
+        <div className="flex items-center justify-between gap-2 border-b border-rose-200 bg-rose-50/90 px-4 py-2.5 text-[12px] text-rose-900">
+          <span className="font-medium">Xóa toàn bộ lịch sử hội thoại?</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(false)}
+              disabled={clearingHistory}
+              className="cursor-pointer rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#52525B] hover:bg-zinc-50 disabled:opacity-50"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmClearHistory}
+              disabled={clearingHistory}
+              className="flex cursor-pointer items-center gap-1 rounded-md bg-rose-600 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {clearingHistory && <Loader2 className="h-3 w-3 animate-spin" />}
+              Xóa lịch sử
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Scrollable Conversation Area */}
       <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
