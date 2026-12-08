@@ -1203,22 +1203,19 @@ export async function searchDriveForAgent(params: {
             data?: Array<{ index: number; relevance_score: number }>;
           };
           if (Array.isArray(rerankData.data) && rerankData.data.length > 0) {
-            const topRel = rerankData.data[0].relevance_score;
+            // Strictly drop low-relevance noise (< 0.30) instead of keeping unrelated fallback files
             const reranked = rerankData.data
               .filter(
                 (r) =>
                   r.index >= 0 &&
                   r.index < rerankPool.length &&
-                  (r.relevance_score >= 0.28 ||
-                    (topRel < 0.28 && r.relevance_score >= topRel - 0.08))
+                  r.relevance_score >= 0.3
               )
               .map((r) => ({
                 file: rerankPool[r.index].file,
                 similarity: Math.max(0, Math.min(1, r.relevance_score)),
               }));
-            if (reranked.length > 0) {
-              filtered = reranked;
-            }
+            filtered = reranked;
           }
         }
       } catch {

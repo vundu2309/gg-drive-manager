@@ -78,26 +78,15 @@ function sanitizeMessagesForModel(messages: UIMessage[]): UIMessage[] {
       if (part.type === "reasoning") {
         continue;
       }
-      // Convert synthetic hydrated history tool parts (no Gemini 3 thoughtSignature) into text context for the LLM
+      // Drop synthetic hydrated history tool parts (no Gemini 3 thoughtSignature, and avoids small LLMs mimicking raw metadata tags)
       const maybeTool = part as {
         type?: string;
         toolCallId?: string;
-        output?: { files?: Array<{ id?: string; name?: string }> };
       };
       if (
         typeof maybeTool.toolCallId === "string" &&
         maybeTool.toolCallId.endsWith("-tool")
       ) {
-        const names = (maybeTool.output?.files || [])
-          .slice(0, 15)
-          .map((f) => `${f.name} (id:${f.id})`)
-          .join(", ");
-        if (names) {
-          cleanedParts.push({
-            type: "text",
-            text: `[Tệp đã tìm thấy ở lượt này: ${names}]`,
-          });
-        }
         continue;
       }
       cleanedParts.push(part);
@@ -421,9 +410,10 @@ Nguyên tắc làm việc:
         : `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 Trả lời tự nhiên, ngắn gọn, chính xác bằng tiếng Việt dựa trên dữ liệu tệp được cung cấp dưới đây.
-Lưu ý:
-- Luôn ghi chính xác tên tệp (ví dụ \`s-l1200.png\`) để giao diện tự hiển thị thẻ mở tệp bên dưới.
-- KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\` và KHÔNG bịa tên tệp ngoài danh sách.${preFetchedContextBlock}`,
+Quy tắc bắt buộc:
+- CHỈ liệt kê tệp nào có tên hoặc mô tả THỰC SỰ KHỚP ĐÚNG chủ đề người dùng hỏi. Nếu các tệp ứng viên KHÔNG đúng chủ đề (ví dụ hỏi con cừu nhưng ứng viên chỉ quay bể cá), HÃY TRẢ LỜI RÕ LÀ KHÔNG TÌM THẤY — TUYỆT ĐỐI KHÔNG đưa tệp sai chủ đề!
+- Khi có tệp khớp, ghi chính xác tên tệp (ví dụ \`s-l1200.png\`) để giao diện tự hiển thị thẻ mở tệp bên dưới.
+- KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
         ? {
