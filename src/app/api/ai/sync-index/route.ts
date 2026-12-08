@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { getStoredGoogleSession } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
@@ -7,7 +7,7 @@ import {
   syncDriveEmbeddingsIndex,
 } from "@/lib/ai-search";
 
-export async function POST() {
+export async function POST(request: NextRequest) {
   try {
     const session = await getStoredGoogleSession();
     const userEmail = session?.user?.email;
@@ -26,8 +26,23 @@ export async function POST() {
       );
     }
 
+    let batchSize = 80;
+    try {
+      const body = (await request.json()) as { batchSize?: number };
+      if (typeof body?.batchSize === "number" && body.batchSize > 0) {
+        batchSize = Math.max(10, Math.min(120, Math.round(body.batchSize)));
+      }
+    } catch {
+      // Empty body is fine -> default 80
+    }
+
     const files = await driveService.getSearchableFiles(false);
-    const stats = await syncDriveEmbeddingsIndex(userEmail, files);
+    const stats = await syncDriveEmbeddingsIndex(userEmail, files, batchSize);
+    if (stats.error) {
+      return NextResponse.json(stats, {
+        status: stats.rateLimited ? 429 : 400,
+      });
+    }
     return NextResponse.json(stats);
   } catch (err) {
     if (err instanceof AiNotConfiguredError) {

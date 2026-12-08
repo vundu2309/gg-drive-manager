@@ -151,12 +151,16 @@ function buildFileDocumentText(item: DriveItem): string {
   return parts.filter(Boolean).join("\n");
 }
 
-async function computeEmbeddings(
+async function computeEmbeddingsDetailed(
   texts: string[],
   cfg: ResolvedAiConfig,
   taskType: "RETRIEVAL_QUERY" | "RETRIEVAL_DOCUMENT" = "RETRIEVAL_DOCUMENT"
-): Promise<number[][] | null> {
-  if (texts.length === 0) return [];
+): Promise<{
+  vectors: number[][] | null;
+  error?: string;
+  rateLimited?: boolean;
+}> {
+  if (texts.length === 0) return { vectors: [] };
 
   // Chunk into safe batch sizes (Voyage max 128, Gemini batchEmbedContents max 100)
   const CHUNK_SIZE = cfg.voyageApiKey ? 96 : cfg.provider === "gemini" ? 80 : 100;
@@ -184,16 +188,31 @@ async function computeEmbeddings(
             output_dimension: EMBED_DIMENSIONS,
           }),
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            detail?: string;
+            error?: { message?: string };
+          };
+          return {
+            vectors: null,
+            rateLimited: res.status === 429,
+            error:
+              errData?.detail ||
+              errData?.error?.message ||
+              `Voyage AI Embeddings lỗi (${res.status})`,
+          };
+        }
         const data = (await res.json()) as {
           data?: Array<{ index: number; embedding: number[] }>;
         };
         const sorted = (data.data || []).sort((a, b) => a.index - b.index);
         const vectors = sorted.map((d) => d.embedding);
-        if (vectors.length !== chunk.length) return null;
+        if (vectors.length !== chunk.length) {
+          return { vectors: null, error: "Voyage AI trả về thiếu vector." };
+        }
         allVectors.push(...vectors);
       }
-      return allVectors;
+      return { vectors: allVectors };
     }
 
     if (cfg.provider === "gemini") {
@@ -216,15 +235,28 @@ async function computeEmbeddings(
             }),
           }
         );
-        if (!res.ok) return null;
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+          };
+          return {
+            vectors: null,
+            rateLimited: res.status === 429,
+            error:
+              errData?.error?.message ||
+              `Gemini Embeddings lỗi (${res.status})`,
+          };
+        }
         const data = (await res.json()) as {
           embeddings?: Array<{ values?: number[] }>;
         };
         const vectors = (data.embeddings || []).map((e) => e.values || []);
-        if (vectors.length !== chunk.length) return null;
+        if (vectors.length !== chunk.length) {
+          return { vectors: null, error: "Gemini trả về thiếu vector." };
+        }
         allVectors.push(...vectors);
       }
-      return allVectors;
+      return { vectors: allVectors };
     }
 
     if (cfg.provider === "openai") {
@@ -242,16 +274,29 @@ async function computeEmbeddings(
             input: chunk,
           }),
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string };
+          };
+          return {
+            vectors: null,
+            rateLimited: res.status === 429,
+            error:
+              errData?.error?.message ||
+              `OpenAI Embeddings lỗi (${res.status})`,
+          };
+        }
         const data = (await res.json()) as {
           data?: Array<{ index: number; embedding: number[] }>;
         };
         const sorted = (data.data || []).sort((a, b) => a.index - b.index);
         const vectors = sorted.map((d) => d.embedding);
-        if (vectors.length !== chunk.length) return null;
+        if (vectors.length !== chunk.length) {
+          return { vectors: null, error: "OpenAI trả về thiếu vector." };
+        }
         allVectors.push(...vectors);
       }
-      return allVectors;
+      return { vectors: allVectors };
     }
 
     if (cfg.provider === "ollama" && cfg.ollamaEmbedModel) {
@@ -266,19 +311,35 @@ async function computeEmbeddings(
           }),
           signal: AbortSignal.timeout(20000),
         });
-        if (!res.ok) return null;
+        if (!res.ok) {
+          return { vectors: null, error: `Ollama Embed lỗi (${res.status})` };
+        }
         const data = (await res.json()) as { embeddings?: number[][] };
         const vectors = data.embeddings || [];
-        if (vectors.length !== chunk.length) return null;
+        if (vectors.length !== chunk.length) {
+          return { vectors: null, error: "Ollama trả về thiếu vector." };
+        }
         allVectors.push(...vectors);
       }
-      return allVectors;
+      return { vectors: allVectors };
     }
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      vectors: null,
+      error: err instanceof Error ? err.message : "Lỗi kết nối API Embedding.",
+    };
   }
 
-  return null;
+  return { vectors: null, error: "Chưa cấu hình Embedding provider." };
+}
+
+async function computeEmbeddings(
+  texts: string[],
+  cfg: ResolvedAiConfig,
+  taskType: "RETRIEVAL_QUERY" | "RETRIEVAL_DOCUMENT" = "RETRIEVAL_DOCUMENT"
+): Promise<number[][] | null> {
+  const res = await computeEmbeddingsDetailed(texts, cfg, taskType);
+  return res.vectors;
 }
 
 async function rankByVectorSimilarity(
@@ -445,12 +506,16 @@ async function rankByVectorSimilarity(
 
 export async function syncDriveEmbeddingsIndex(
   userEmail: string,
-  files: DriveItem[]
+  files: DriveItem[],
+  batchSize = 80
 ): Promise<{
   totalFiles: number;
   alreadyIndexed: number;
   newlyIndexed: number;
+  remaining: number;
   embedModel: string;
+  rateLimited?: boolean;
+  error?: string;
 }> {
   const cfg = await getResolvedAiConfig(userEmail);
   const isConfigured =
@@ -492,14 +557,26 @@ export async function syncDriveEmbeddingsIndex(
     }
   }
 
+  const alreadyIndexed = files.length - missingFiles.length;
+  const safeBatchSize = Math.max(10, Math.min(120, Math.round(batchSize)));
+  const batchFiles = missingFiles.slice(0, safeBatchSize);
+  const batchTexts = missingTexts.slice(0, safeBatchSize);
+
   let newlyIndexed = 0;
-  if (missingFiles.length > 0) {
-    const vectors = await computeEmbeddings(missingTexts, cfg);
-    if (vectors && vectors.length === missingFiles.length) {
+  let embedError: string | undefined;
+  let rateLimited = false;
+
+  if (batchFiles.length > 0) {
+    const embRes = await computeEmbeddingsDetailed(
+      batchTexts,
+      cfg,
+      "RETRIEVAL_DOCUMENT"
+    );
+    if (embRes.vectors && embRes.vectors.length === batchFiles.length) {
       newlyIndexed = await supabaseStore.upsertDriveEmbeddings(
         userEmail,
         embedModelKey,
-        missingFiles.map((file, i) => ({
+        batchFiles.map((file, i) => ({
           fileId: file.id,
           modifiedTime: file.modifiedTime,
           name: file.name,
@@ -508,17 +585,23 @@ export async function syncDriveEmbeddingsIndex(
           starred: file.starred,
           trashed: file.trashed,
           contentExcerpt: existingExcerpts.get(file.id) ?? undefined,
-          embedding: vectors[i],
+          embedding: embRes.vectors![i],
         }))
       );
+    } else {
+      embedError = embRes.error || "Không thể tạo vector embedding.";
+      rateLimited = Boolean(embRes.rateLimited);
     }
   }
 
   return {
     totalFiles: files.length,
-    alreadyIndexed: files.length - missingFiles.length,
+    alreadyIndexed,
     newlyIndexed,
+    remaining: Math.max(0, missingFiles.length - newlyIndexed),
     embedModel: embedModelKey,
+    ...(rateLimited ? { rateLimited: true } : {}),
+    ...(embedError ? { error: embedError } : {}),
   };
 }
 

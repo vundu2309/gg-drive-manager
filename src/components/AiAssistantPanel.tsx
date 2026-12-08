@@ -248,6 +248,7 @@ export function AiAssistantPanel({
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
   const stopAnalyzeRef = useRef(false);
+  const stopSyncRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastExternalIdRef = useRef<number>(0);
@@ -315,36 +316,76 @@ export function AiAssistantPanel({
   }, [open]);
 
   async function handleSyncVectorIndex() {
+    if (syncingIndex) {
+      stopSyncRef.current = true;
+      return;
+    }
+
     setSyncingIndex(true);
-    setSyncNotice("Đang đồng bộ Vector Index vào pgvector...");
-    setSyncProgress(12);
-    const tick = setInterval(() => {
-      setSyncProgress((prev) =>
-        prev !== null && prev < 88 ? Math.min(88, prev + 9) : prev
-      );
-    }, 350);
+    stopSyncRef.current = false;
+    setSyncNotice("Đang kiểm tra và đồng bộ từng lô Vector lên pgvector...");
+    setSyncProgress(0);
+
     try {
-      const res = await fetch("/api/ai/sync-index", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        setSyncProgress(null);
-        setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
-      } else {
-        const ready = data.alreadyIndexed + data.newlyIndexed;
-        const pct =
-          data.totalFiles > 0
-            ? Math.min(100, Math.round((ready / data.totalFiles) * 100))
-            : 100;
+      let loops = 0;
+      let totalNewlyIndexed = 0;
+      while (!stopSyncRef.current && loops < 30) {
+        loops++;
+        const res = await fetch("/api/ai/sync-index", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ batchSize: 80 }),
+        });
+        const data = await res.json();
+
+        if (res.status === 429 || data.rateLimited) {
+          const readySoFar = Number(data.alreadyIndexed || 0);
+          const total = Number(data.totalFiles || 0);
+          if (total > 0) {
+            setSyncProgress(Math.min(100, Math.round((readySoFar / total) * 100)));
+          }
+          // Wait 21s (Voyage free tier is 3 RPM) with live countdown, cancellable by Stop
+          for (let sec = 21; sec > 0 && !stopSyncRef.current; sec--) {
+            setSyncNotice(
+              `pgvector: đã lưu ${readySoFar}/${total} tệp · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
+            );
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+          continue;
+        }
+
+        if (!res.ok) {
+          setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
+          break;
+        }
+
+        totalNewlyIndexed += Number(data.newlyIndexed || 0);
+        const ready =
+          Number(data.alreadyIndexed || 0) + Number(data.newlyIndexed || 0);
+        const total = Number(data.totalFiles || 0);
+        const pct = total > 0 ? Math.min(100, Math.round((ready / total) * 100)) : 100;
         setSyncProgress(pct);
+
+        if (data.remaining === 0 || data.newlyIndexed === 0) {
+          setSyncNotice(
+            `pgvector (${data.embedModel}): ${ready}/${total} tệp sẵn sàng (+${totalNewlyIndexed} mới)`
+          );
+          break;
+        }
+
         setSyncNotice(
-          `pgvector: ${ready}/${data.totalFiles} tệp sẵn sàng (+${data.newlyIndexed} mới)`
+          `Đang đồng bộ pgvector: ${ready}/${total} tệp (còn ${data.remaining})...`
+        );
+      }
+
+      if (stopSyncRef.current) {
+        setSyncNotice(
+          "Đã tạm dừng đồng bộ (các lô đã quét đã lưu vào Supabase, bấm lại để chạy tiếp)."
         );
       }
     } catch {
-      setSyncProgress(null);
       setSyncNotice("Lỗi kết nối khi đồng bộ Vector Index.");
     } finally {
-      clearInterval(tick);
       setSyncingIndex(false);
     }
   }
@@ -499,13 +540,20 @@ export function AiAssistantPanel({
               <button
                 type="button"
                 onClick={handleSyncVectorIndex}
-                disabled={syncingIndex}
-                title="Đồng bộ toàn bộ Vector Index lên Supabase pgvector"
+                title={
+                  syncingIndex
+                    ? "Tạm dừng đồng bộ Vector Index"
+                    : "Đồng bộ toàn bộ Vector Index lên Supabase pgvector"
+                }
                 aria-label="Đồng bộ AI Vector Index"
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B] disabled:opacity-50"
+                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors ${
+                  syncingIndex
+                    ? "bg-emerald-50 text-emerald-600 hover:bg-emerald-100"
+                    : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                }`}
               >
                 {syncingIndex ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                  <Square className="h-3.5 w-3.5 fill-emerald-600" />
                 ) : (
                   <Database className="h-3.5 w-3.5" />
                 )}
