@@ -526,12 +526,16 @@ export function AiAssistantPanel({
                     }
 
                     if (isErr) {
+                      const errText =
+                        "errorText" in part && typeof part.errorText === "string"
+                          ? part.errorText
+                          : "";
                       return (
                         <div
                           key={idx}
                           className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-rose-700"
                         >
-                          Công cụ {tName} gặp lỗi.
+                          Công cụ {tName} gặp lỗi{errText ? `: ${errText}` : "."}
                         </div>
                       );
                     }

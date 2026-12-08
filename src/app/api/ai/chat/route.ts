@@ -36,6 +36,69 @@ function extractLastUserText(messages: UIMessage[]): string {
   return "";
 }
 
+function sanitizeMessagesForModel(messages: UIMessage[]): UIMessage[] {
+  return messages.map((msg) => {
+    if (msg.role !== "assistant" || !Array.isArray(msg.parts)) return msg;
+    const cleanedParts: UIMessage["parts"] = [];
+    for (const part of msg.parts) {
+      // Convert synthetic hydrated history tool parts (no Gemini 3 thoughtSignature) into text context for the LLM
+      const maybeTool = part as {
+        type?: string;
+        toolCallId?: string;
+        output?: { files?: Array<{ id?: string; name?: string }> };
+      };
+      if (
+        typeof maybeTool.toolCallId === "string" &&
+        maybeTool.toolCallId.endsWith("-tool")
+      ) {
+        const names = (maybeTool.output?.files || [])
+          .slice(0, 15)
+          .map((f) => `${f.name} (id:${f.id})`)
+          .join(", ");
+        if (names) {
+          cleanedParts.push({
+            type: "text",
+            text: `[Tệp đã tìm thấy ở lượt này: ${names}]`,
+          });
+        }
+        continue;
+      }
+      cleanedParts.push(part);
+    }
+    return { ...msg, parts: cleanedParts };
+  });
+}
+
+function normalizeFileType(
+  raw?: string
+): "all" | "image" | "video" | "pdf" | "doc" | "spreadsheet" | "archive" | "folder" {
+  const v = (raw || "all").toLowerCase().trim();
+  if (["image", "images", "photo", "photos", "img", "png", "jpg", "jpeg", "ảnh"].includes(v))
+    return "image";
+  if (["video", "videos", "mp4", "clip", "mov", "webm"].includes(v)) return "video";
+  if (["pdf"].includes(v)) return "pdf";
+  if (["doc", "docs", "document", "documents", "text", "markdown", "word"].includes(v))
+    return "doc";
+  if (["spreadsheet", "sheet", "excel", "xlsx", "csv"].includes(v))
+    return "spreadsheet";
+  if (["archive", "zip", "rar", "7z", "compressed"].includes(v))
+    return "archive";
+  if (["folder", "folders", "dir", "directory"].includes(v)) return "folder";
+  return "all";
+}
+
+function normalizeSortBy(
+  raw?: string
+): "relevance" | "newest" | "oldest" | "largest" | "smallest" {
+  const v = (raw || "relevance").toLowerCase().trim();
+  if (["newest", "recent", "latest", "date_desc"].includes(v)) return "newest";
+  if (["oldest", "date_asc"].includes(v)) return "oldest";
+  if (["largest", "biggest", "size_desc", "heaviest"].includes(v))
+    return "largest";
+  if (["smallest", "lightest", "size_asc"].includes(v)) return "smallest";
+  return "relevance";
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as { messages?: UIMessage[] };
@@ -105,7 +168,9 @@ export async function POST(request: NextRequest) {
     let lastUsedEmbeddings = false;
     let lastUsedPgVector = false;
 
-    const modelMessages = await convertToModelMessages(uiMessages);
+    const modelMessages = await convertToModelMessages(
+      sanitizeMessagesForModel(uiMessages)
+    );
 
     const result = streamText({
       model,
@@ -130,34 +195,30 @@ Nguyên tắc làm việc:
           inputSchema: z.object({
             query: z
               .string()
+              .optional()
+              .default("")
               .describe("Từ khóa hoặc mô tả ngữ nghĩa cần tìm"),
             fileType: z
-              .enum([
-                "all",
-                "image",
-                "video",
-                "pdf",
-                "doc",
-                "spreadsheet",
-                "archive",
-                "folder",
-              ])
+              .string()
               .optional()
               .default("all")
-              .describe("Lọc theo loại tệp"),
+              .describe(
+                "Loại tệp: all, image, video, pdf, doc, spreadsheet, archive, folder"
+              ),
             sortBy: z
-              .enum(["relevance", "newest", "oldest", "largest", "smallest"])
+              .string()
               .optional()
               .default("relevance")
-              .describe("Cách sắp xếp kết quả"),
+              .describe(
+                "Cách sắp xếp: relevance, newest, oldest, largest, smallest"
+              ),
             limit: z
               .number()
-              .int()
-              .min(1)
-              .max(50)
               .optional()
               .default(10)
-              .describe("Số lượng tệp tối đa cần trả về (đúng theo số người dùng yêu cầu)"),
+              .describe(
+                "Số lượng tệp tối đa cần trả về (1 đến 50, đúng theo số người dùng yêu cầu)"
+              ),
             includeTrash: z
               .boolean()
               .optional()
@@ -165,15 +226,21 @@ Nguyên tắc làm việc:
               .describe("Có tìm trong thùng rác không"),
           }),
           execute: async ({ query, fileType, sortBy, limit, includeTrash }) => {
-            const files = await getDriveFiles(includeTrash);
+            const safeType = normalizeFileType(fileType);
+            const safeSort = normalizeSortBy(sortBy);
+            const safeLimit = Math.max(
+              1,
+              Math.min(50, Math.round(Number(limit) || 10))
+            );
+            const files = await getDriveFiles(Boolean(includeTrash));
             const searchRes = await searchDriveForAgent({
-              query,
+              query: query || "",
               files,
               userEmail,
-              fileType,
-              sortBy,
-              limit,
-              includeTrash,
+              fileType: safeType,
+              sortBy: safeSort,
+              limit: safeLimit,
+              includeTrash: Boolean(includeTrash),
             });
 
             lastTotalScanned = searchRes.totalScanned;
@@ -184,7 +251,7 @@ Nguyên tắc làm việc:
               relevanceScore: item.similarity ?? 85,
               matchReason: item.cachedExcerpt
                 ? item.cachedExcerpt.slice(0, 120)
-                : `Khớp tiêu chí (${fileType})`,
+                : `Khớp tiêu chí (${safeType})`,
             }));
 
             return {
