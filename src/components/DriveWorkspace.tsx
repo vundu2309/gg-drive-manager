@@ -208,6 +208,10 @@ export function DriveWorkspace() {
       const res = await fetch("/api/auth/session");
       if (res.ok) {
         const data = (await res.json()) as DriveSessionInfo;
+        if (data.mode !== "google") {
+          window.location.assign("/login?authError=session_expired");
+          return;
+        }
         setSession(data);
       }
     } catch {
@@ -605,12 +609,7 @@ export function DriveWorkspace() {
 
   async function handleDisconnectGoogle() {
     await fetch("/api/auth/logout", { method: "POST" });
-    await fetchSession();
-    setFolderId("root");
-    setActiveView("my-drive");
-    setAiTurns([]);
-    pushToast("Đã chuyển về Demo Mode");
-    await fetchFiles();
+    window.location.assign("/login");
   }
 
   function handleAiSelectMatch(match: DriveItem) {

@@ -169,7 +169,7 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Account / Connection Status */}
+      {/* Account / Sign Out */}
       <div className="mt-3 rounded-xl border border-[#E7E6E2] bg-white p-3">
         {session?.mode === "google" ? (
           <div className="flex items-center justify-between gap-2">
@@ -187,24 +187,24 @@ export function Sidebar({
             <button
               type="button"
               onClick={onDisconnectGoogle}
-              title="Đăng xuất Google Drive"
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-[background-color,color] duration-150 hover:bg-zinc-100 hover:text-[#18181B]"
+              title="Đăng xuất"
+              aria-label="Đăng xuất"
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-[background-color,color] duration-150 hover:bg-rose-50 hover:text-rose-600"
             >
               <LogOut className="h-4 w-4" />
             </button>
           </div>
         ) : (
-          <div>
-            <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-              Đang dùng Demo Mode
-            </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] text-[#71717A]">
+              Đang kiểm tra tài khoản...
+            </span>
             <button
               type="button"
               onClick={onConnectGoogle}
-              className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] px-2.5 py-1.5 text-[12px] font-medium text-[#18181B] transition-[background-color,border-color,transform] duration-150 hover:border-zinc-300 hover:bg-zinc-100 active:scale-[0.98]"
+              className="cursor-pointer rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] px-2.5 py-1 text-[11.5px] font-medium text-[#18181B] hover:bg-zinc-100"
             >
-              Kết nối Google Drive
+              Đăng nhập
             </button>
           </div>
         )}

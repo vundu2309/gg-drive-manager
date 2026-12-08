@@ -9,7 +9,7 @@ export async function GET(request: NextRequest) {
 
   if (error || !code) {
     return NextResponse.redirect(
-      `${origin}/?authError=${encodeURIComponent(error || "missing_code")}`
+      `${origin}/login?authError=${encodeURIComponent(error || "missing_code")}`
     );
   }
 
@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
     const { tokens } = await oauth2Client.getToken(code);
 
     if (!tokens.access_token) {
-      return NextResponse.redirect(`${origin}/?authError=no_access_token`);
+      return NextResponse.redirect(`${origin}/login?authError=no_access_token`);
     }
 
     oauth2Client.setCredentials(tokens);
@@ -39,6 +39,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.redirect(`${origin}/?connected=1`);
   } catch (err) {
     console.error("Google OAuth callback error:", err);
-    return NextResponse.redirect(`${origin}/?authError=oauth_failed`);
+    return NextResponse.redirect(`${origin}/login?authError=oauth_failed`);
   }
 }
