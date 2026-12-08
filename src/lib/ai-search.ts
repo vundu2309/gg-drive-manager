@@ -356,18 +356,24 @@ async function rankByVectorSimilarity(
   const embedModelKey = getEmbedModelKey(cfg);
   const cachedExcerpts = new Map<string, string>();
 
-  // Fast persistent path: Supabase pgvector (HNSW 768-dim) + Incremental Sync
+  // Fast persistent path: Supabase pgvector (HNSW 1024-dim) + Incremental Sync
   if (options.userEmail && supabaseStore.isConfigured()) {
-    const indexedMap = await supabaseStore.getIndexedFileTimestamps(
-      options.userEmail,
-      embedModelKey
-    );
+    const [indexedMap, existingExcerpts] = await Promise.all([
+      supabaseStore.getIndexedFileTimestamps(options.userEmail, embedModelKey),
+      supabaseStore.getExistingExcerptsMap(options.userEmail),
+    ]);
+
+    // Always pre-populate cachedExcerpts with every known caption/excerpt for this user
+    // so lexical matching & Voyage Rerank never miss previously inspected/captioned files
+    for (const [fId, excerpt] of existingExcerpts.entries()) {
+      cachedExcerpts.set(fId, excerpt);
+    }
 
     const missingFiles: DriveItem[] = [];
     const missingTexts: string[] = [];
-    // Incremental sync up to 160 new/modified files per query to keep latency snappy
+    // Keep inline incremental sync small (max 40 files = 1 API call) so it never triggers 429 or blocks search
     for (const file of files) {
-      if (missingFiles.length >= 160) break;
+      if (missingFiles.length >= 40) break;
       const existingMod = indexedMap.get(file.id);
       const isUpToDate =
         existingMod &&
@@ -376,10 +382,15 @@ async function rankByVectorSimilarity(
         ) < 2000;
       if (!isUpToDate) {
         missingFiles.push(file);
-        missingTexts.push(buildFileDocumentText(file));
+        const preservedExcerpt = existingExcerpts.get(file.id);
+        const baseText = buildFileDocumentText(file);
+        missingTexts.push(
+          preservedExcerpt ? `${baseText}\n${preservedExcerpt}` : baseText
+        );
       }
     }
 
+    // Query embedding is critical; inline doc sync is best-effort and MUST NEVER block pgvector search
     const [queryVecs, docVecs] = await Promise.all([
       computeEmbeddings([query], cfg, "RETRIEVAL_QUERY"),
       missingTexts.length > 0
@@ -388,31 +399,33 @@ async function rankByVectorSimilarity(
     ]);
 
     if (
+      missingFiles.length > 0 &&
+      docVecs &&
+      docVecs.length === missingFiles.length
+    ) {
+      await supabaseStore.upsertDriveEmbeddings(
+        options.userEmail,
+        embedModelKey,
+        missingFiles.map((file, i) => ({
+          fileId: file.id,
+          modifiedTime: file.modifiedTime,
+          name: file.name,
+          mimeType: file.mimeType,
+          size: file.size,
+          starred: file.starred,
+          trashed: file.trashed,
+          contentExcerpt: existingExcerpts.get(file.id) ?? undefined,
+          embedding: docVecs[i],
+        }))
+      );
+    }
+
+    if (
       queryVecs &&
       queryVecs.length === 1 &&
-      queryVecs[0].length === EMBED_DIMENSIONS &&
-      docVecs &&
-      docVecs.length === missingTexts.length
+      queryVecs[0].length === EMBED_DIMENSIONS
     ) {
       const queryVector = queryVecs[0];
-
-      if (missingFiles.length > 0) {
-        await supabaseStore.upsertDriveEmbeddings(
-          options.userEmail,
-          embedModelKey,
-          missingFiles.map((file, i) => ({
-            fileId: file.id,
-            modifiedTime: file.modifiedTime,
-            name: file.name,
-            mimeType: file.mimeType,
-            size: file.size,
-            starred: file.starred,
-            trashed: file.trashed,
-            embedding: docVecs[i],
-          }))
-        );
-      }
-
       const pgMatches = await supabaseStore.matchDriveFilesByVector(
         options.userEmail,
         embedModelKey,
@@ -454,7 +467,9 @@ async function rankByVectorSimilarity(
     const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
     if (!cache.has(key)) {
       missingFiles.push(file);
-      missingTexts.push(buildFileDocumentText(file));
+      const excerpt = cachedExcerpts.get(file.id);
+      const baseText = buildFileDocumentText(file);
+      missingTexts.push(excerpt ? `${baseText}\n${excerpt}` : baseText);
     }
   }
 
@@ -894,9 +909,22 @@ export async function searchDriveForAgent(params: {
       cfg.voyageApiKey &&
       cfg.useVoyageRerank &&
       query.trim() &&
-      filtered.length > 1
+      filtered.length > 0
     ) {
-      const rerankPool = filtered.slice(0, 25);
+      const rerankPool = [...filtered.slice(0, 20)];
+      const inPool = new Set(rerankPool.map((e) => e.file.id));
+      // Ensure files with known AI captions/excerpts are also evaluated by Voyage Rerank
+      // so semantic synonyms (e.g. "nhạy cảm" <-> "khiêu dâm", "cá" <-> "bể cá cảnh") are never missed
+      for (const entry of scored) {
+        if (rerankPool.length >= 30) break;
+        if (!inPool.has(entry.file.id) && cachedExcerpts.has(entry.file.id)) {
+          inPool.add(entry.file.id);
+          rerankPool.push({ file: entry.file, similarity: entry.combined });
+        }
+      }
+      if (rerankPool.length <= 1) {
+        // Nothing to rerank against
+      } else {
       const documents = rerankPool.map((entry) => {
         const excerpt = cachedExcerpts.get(entry.file.id);
         const base = buildFileDocumentText(entry.file);
@@ -942,6 +970,7 @@ export async function searchDriveForAgent(params: {
         }
       } catch {
         // Gracefully fall back to Stage 1 hybrid ranking if rerank times out
+      }
       }
     }
   }
