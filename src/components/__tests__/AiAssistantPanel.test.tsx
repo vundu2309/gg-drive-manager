@@ -166,4 +166,63 @@ describe("AiAssistantPanel (Streaming Tool-Calling Agent)", () => {
       text: "nội dung file đó là gì?",
     });
   });
+
+  it("renders AI thinking/reasoning trace visibly and lets the user toggle it", async () => {
+    const user = userEvent.setup();
+
+    mockChatState.messages = [
+      {
+        id: "m-3",
+        role: "user",
+        parts: [{ type: "text", text: "có video cá nào không?" }],
+      },
+      {
+        id: "m-4",
+        role: "assistant",
+        parts: [
+          {
+            type: "reasoning",
+            text: "Người dùng muốn tìm video về cá. Tôi sẽ tìm các video và kiểm tra nội dung thực tế.",
+            state: "done",
+          },
+          {
+            type: "text",
+            text: "Có 1 video quay bể cá cảnh: fish-clip.mp4.",
+          },
+        ],
+      },
+    ];
+
+    render(
+      <AiAssistantPanel
+        open
+        onClose={vi.fn()}
+        onSelectMatch={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        aiConfig={configuredAi}
+        currentFiles={googleDriveFiles}
+        mode="google"
+      />
+    );
+
+    const toggleBtn = screen.getByRole("button", {
+      name: /Quá trình suy nghĩ của AI/i,
+    });
+    expect(toggleBtn).toBeInTheDocument();
+    expect(
+      screen.getByText(/Người dùng muốn tìm video về cá/i)
+    ).toBeInTheDocument();
+
+    // Collapse thinking block on click
+    await user.click(toggleBtn);
+    expect(
+      screen.queryByText(/Người dùng muốn tìm video về cá/i)
+    ).not.toBeInTheDocument();
+
+    // Expand again on second click
+    await user.click(toggleBtn);
+    expect(
+      screen.getByText(/Người dùng muốn tìm video về cá/i)
+    ).toBeInTheDocument();
+  });
 });

@@ -41,6 +41,10 @@ function sanitizeMessagesForModel(messages: UIMessage[]): UIMessage[] {
     if (msg.role !== "assistant" || !Array.isArray(msg.parts)) return msg;
     const cleanedParts: UIMessage["parts"] = [];
     for (const part of msg.parts) {
+      // Strip reasoning parts from replayed history so Gemini 3 doesn't require thoughtSignature on previous turns
+      if (part.type === "reasoning") {
+        continue;
+      }
       // Convert synthetic hydrated history tool parts (no Gemini 3 thoughtSignature) into text context for the LLM
       const maybeTool = part as {
         type?: string;
@@ -173,8 +177,20 @@ export async function POST(request: NextRequest) {
       sanitizeMessagesForModel(uiMessages)
     );
 
+    const providerOptions =
+      cfg.provider === "gemini" && /gemini-(3|2\.5)/i.test(cfg.geminiModel)
+        ? {
+            google: {
+              thinkingConfig: /gemini-3/i.test(cfg.geminiModel)
+                ? { includeThoughts: true, thinkingLevel: "low" as const }
+                : { includeThoughts: true, thinkingBudget: 2048 },
+            },
+          }
+        : undefined;
+
     const result = streamText({
       model,
+      providerOptions,
       system: `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 
@@ -377,7 +393,7 @@ Nguyên tắc làm việc:
           },
         }),
       },
-      onFinish: async ({ text }) => {
+      onFinish: async ({ text, reasoningText, steps }) => {
         if (userEmail && supabaseStore.isConfigured()) {
           const userQuery = extractLastUserText(uiMessages);
           const trimmedText = text.trim();
@@ -395,11 +411,25 @@ Nguyên tắc làm việc:
                   ? []
                   : lastToolMatches.slice(0, 20);
 
+            const stepReasonings = Array.isArray(steps)
+              ? steps
+                  .map((s) =>
+                    typeof s.reasoningText === "string"
+                      ? s.reasoningText.trim()
+                      : ""
+                  )
+                  .filter(Boolean)
+              : [];
+            const fullReasoning =
+              stepReasonings.length > 0
+                ? stepReasonings.join("\n\n")
+                : (reasoningText || "").trim();
+
             await supabaseStore.appendAiHistory(userEmail, {
               query: userQuery,
               answer: trimmedText,
               interpretedIntent: userQuery,
-              explanation: "",
+              explanation: fullReasoning,
               provider: cfg.provider,
               model: activeModelName,
               usedEmbeddings: lastUsedEmbeddings,
@@ -413,7 +443,7 @@ Nguyên tắc làm việc:
     });
 
     return createUIMessageStreamResponse({
-      stream: result.toUIMessageStream(),
+      stream: result.toUIMessageStream({ sendReasoning: true }),
     });
   } catch (err) {
     console.error("POST /api/ai/chat error:", err);

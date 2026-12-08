@@ -10,6 +10,7 @@ import {
 } from "ai";
 import {
   ArrowRight,
+  Brain,
   CheckCircle2,
   ChevronDown,
   Cpu,
@@ -113,6 +114,13 @@ function historyToUiMessages(turns: AiChatTurn[]): UIMessage[] {
     });
     if (t.response) {
       const assistantParts: UIMessage["parts"] = [];
+      if (t.response.explanation && t.response.explanation.trim()) {
+        assistantParts.push({
+          type: "reasoning",
+          text: t.response.explanation.trim(),
+          state: "done",
+        });
+      }
       if (t.response.items && t.response.items.length > 0) {
         assistantParts.push({
           type: "tool-search_drive_files",
@@ -209,6 +217,7 @@ export function AiAssistantPanel({
   const [analyzingMedia, setAnalyzingMedia] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [collapsedReasoningIds, setCollapsedReasoningIds] = useState<Record<string, boolean>>({});
   const stopAnalyzeRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -595,6 +604,53 @@ export function AiAssistantPanel({
             return (
               <div key={message.id} className="space-y-2">
                 {assistantParts.map((part, idx) => {
+                  if (part.type === "reasoning" && part.text.trim()) {
+                    const isThinkingNow = part.state === "streaming";
+                    const reasoningKey = `${message.id}-r-${idx}`;
+                    const isCollapsed = Boolean(collapsedReasoningIds[reasoningKey]);
+
+                    return (
+                      <div
+                        key={idx}
+                        className="overflow-hidden rounded-xl border border-indigo-200/70 bg-indigo-50/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedReasoningIds((prev) => ({
+                              ...prev,
+                              [reasoningKey]: !prev[reasoningKey],
+                            }))
+                          }
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] font-medium text-indigo-900 transition-colors hover:bg-indigo-50/80"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            {isThinkingNow ? (
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600" />
+                            ) : (
+                              <Brain className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                            )}
+                            <span>
+                              {isThinkingNow
+                                ? "AI đang suy nghĩ..."
+                                : "Quá trình suy nghĩ của AI"}
+                            </span>
+                          </span>
+                          <ChevronDown
+                            className={`h-3.5 w-3.5 shrink-0 text-indigo-500 transition-transform ${
+                              isCollapsed ? "" : "rotate-180"
+                            }`}
+                          />
+                        </button>
+                        {!isCollapsed && (
+                          <div className="max-h-60 overflow-y-auto border-t border-indigo-200/50 bg-white/75 px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap text-[#52525B]">
+                            {part.text}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
                   if (part.type === "text" && part.text.trim()) {
                     return (
                       <div
@@ -652,6 +708,11 @@ export function AiAssistantPanel({
                         : [];
                       const toggleKey = `${message.id}-${idx}`;
                       const isExpanded = Boolean(expandedToolIds[toggleKey]);
+                      const toolInput = (
+                        "input" in part && part.input && typeof part.input === "object"
+                          ? (part.input as Record<string, unknown>)
+                          : null
+                      );
 
                       return (
                         <div key={idx} className="space-y-1.5">
@@ -676,17 +737,23 @@ export function AiAssistantPanel({
                                 pgvector
                               </span>
                             )}
-                            {matchedFiles.length > 0 && (
-                              <ChevronDown
-                                className={`h-3 w-3 text-[#71717A] transition-transform ${
-                                  isExpanded ? "rotate-180" : ""
-                                }`}
-                              />
-                            )}
+                            <ChevronDown
+                              className={`h-3 w-3 text-[#71717A] transition-transform ${
+                                isExpanded ? "rotate-180" : ""
+                              }`}
+                            />
                           </button>
 
-                          {isExpanded && matchedFiles.length > 0 && (
-                            <div className="space-y-1 rounded-xl border border-[#E7E6E2] bg-white p-2">
+                          {isExpanded && (
+                            <div className="space-y-1.5 rounded-xl border border-[#E7E6E2] bg-white p-2">
+                              {toolInput && (
+                                <div className="rounded-lg bg-[#FAF9F7] px-2 py-1.5 font-mono text-[10.5px] text-[#52525B]">
+                                  query={JSON.stringify(toolInput.query ?? "")} · type=
+                                  {String(toolInput.fileType ?? "all")} · sort=
+                                  {String(toolInput.sortBy ?? "relevance")} · limit=
+                                  {String(toolInput.limit ?? 10)}
+                                </div>
+                              )}
                               {matchedFiles.map((item) => (
                                 <button
                                   key={item.id}
