@@ -144,8 +144,15 @@ export async function POST(request: NextRequest) {
       model = google(cfg.geminiModel);
       activeModelName = cfg.geminiModel;
     } else if (cfg.provider === "openai") {
-      const openai = createOpenAI({ apiKey: cfg.openAiApiKey });
-      model = openai(cfg.openAiModel);
+      const isCustomBase =
+        cfg.openAiBaseUrl && cfg.openAiBaseUrl !== "https://api.openai.com/v1";
+      const openai = createOpenAI({
+        apiKey: cfg.openAiApiKey,
+        ...(isCustomBase ? { baseURL: cfg.openAiBaseUrl } : {}),
+      });
+      model = isCustomBase
+        ? openai.chat(cfg.openAiModel)
+        : openai(cfg.openAiModel);
       activeModelName = cfg.openAiModel;
     } else {
       const ollama = createOpenAI({
@@ -321,7 +328,11 @@ Nguyên tắc làm việc:
               userEmail,
               question,
               contentLoader: (item) => driveService.readFileContentForAi(item),
-              mediaLoader: (item) => driveService.readMediaForAi(item),
+              mediaLoader: (item) =>
+                driveService.readMediaForAi(item, {
+                  preferVideoThumbnail:
+                    cfg.provider === "ollama" || cfg.provider === "openai",
+                }),
             });
 
             return {

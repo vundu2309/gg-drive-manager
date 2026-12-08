@@ -79,6 +79,9 @@ function AiSettingsModalInner({
       : config.geminiModel
   );
   const [openAiApiKey, setOpenAiApiKey] = useState("");
+  const [openAiBaseUrl, setOpenAiBaseUrl] = useState(
+    config?.openAiBaseUrl || "https://api.openai.com/v1"
+  );
   const [openAiModel, setOpenAiModel] = useState(
     config?.openAiModel || "gpt-4o-mini"
   );
@@ -124,6 +127,7 @@ function AiSettingsModalInner({
           geminiApiKey: geminiApiKey || undefined,
           geminiModel,
           openAiApiKey: openAiApiKey || undefined,
+          openAiBaseUrl: openAiBaseUrl || undefined,
           openAiModel,
           ollamaBaseUrl,
           ollamaModel,
@@ -204,6 +208,7 @@ function AiSettingsModalInner({
           geminiApiKey: geminiApiKey || undefined,
           geminiModel,
           openAiApiKey: openAiApiKey || undefined,
+          openAiBaseUrl: openAiBaseUrl || undefined,
           openAiModel,
           ...(voyageApiKey ? { voyageApiKey } : {}),
           voyageEmbedModel,
@@ -351,9 +356,21 @@ function AiSettingsModalInner({
           {provider === "openai" && (
             <div className="space-y-3.5">
               <div>
+                <label className="mb-1.5 block text-[12.5px] font-medium text-[#18181B]">
+                  Base URL (OpenAI / OpenRouter / Alibaba Model Studio / tự host)
+                </label>
+                <input
+                  type="text"
+                  value={openAiBaseUrl}
+                  onChange={(e) => setOpenAiBaseUrl(e.target.value)}
+                  placeholder="https://api.openai.com/v1"
+                  className="w-full rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5 font-mono text-[12.5px] text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
                 <div className="mb-1.5 flex items-center justify-between">
                   <label className="text-[12.5px] font-medium text-[#18181B]">
-                    OpenAI API Key
+                    API Key
                   </label>
                   {config?.hasOpenAiKey && (
                     <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
@@ -372,23 +389,21 @@ function AiSettingsModalInner({
                   }
                   className="w-full rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5 font-mono text-[13px] text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/15"
                 />
-                <p className="mt-1 text-[11.5px] text-[#71717A]">
-                  Embeddings dùng <code className="font-mono">text-embedding-3-small</code>.
-                </p>
               </div>
               <div>
                 <label className="mb-1.5 block text-[12.5px] font-medium text-[#18181B]">
-                  Model suy luận (LLM)
+                  Tên Model (Chat / Vision)
                 </label>
-                <select
+                <input
+                  type="text"
                   value={openAiModel}
                   onChange={(e) => setOpenAiModel(e.target.value)}
-                  className="w-full rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5 text-[13.5px] text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
-                >
-                  <option value="gpt-4o-mini">gpt-4o-mini (Nhanh, tiết kiệm)</option>
-                  <option value="gpt-4.1-mini">gpt-4.1-mini</option>
-                  <option value="gpt-4o">gpt-4o</option>
-                </select>
+                  placeholder="gpt-4o-mini hoặc qwen-vl-plus"
+                  className="w-full rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5 font-mono text-[13px] text-[#18181B] focus:border-[#2563EB] focus:bg-white focus:outline-none"
+                />
+                <p className="mt-1 text-[11.5px] text-[#71717A]">
+                  Hỗ trợ OpenAI (<code className="font-mono">gpt-4o-mini</code>), Alibaba Model Studio (<code className="font-mono">https://dashscope-intl.aliyuncs.com/compatible-mode/v1</code>), OpenRouter hoặc server vLLM/LM Studio tự host.
+                </p>
               </div>
             </div>
           )}

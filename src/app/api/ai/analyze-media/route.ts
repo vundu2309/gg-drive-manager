@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getResolvedAiConfig } from "@/lib/ai-config";
 import { getStoredGoogleSession } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
@@ -32,11 +33,19 @@ export async function POST(request: NextRequest) {
     const batchSize =
       typeof body.batchSize === "number" ? body.batchSize : 4;
 
+    const cfg = await getResolvedAiConfig(userEmail);
+    const useVoyageMultimodal = Boolean(
+      cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
+    );
+    const preferVideoThumbnail =
+      !useVoyageMultimodal &&
+      (cfg.provider === "ollama" || cfg.provider === "openai");
+
     const files = await driveService.getSearchableFiles(false);
     const stats = await analyzeAndIndexMediaBatch(
       userEmail,
       files,
-      (item) => driveService.readMediaForAi(item),
+      (item) => driveService.readMediaForAi(item, { preferVideoThumbnail }),
       batchSize
     );
 

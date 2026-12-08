@@ -12,6 +12,7 @@ export interface AiConfigPublic {
   hasOpenAiKey: boolean;
   hasVoyageKey?: boolean;
   geminiModel: string;
+  openAiBaseUrl?: string;
   openAiModel: string;
   voyageEmbedModel?: string;
   voyageRerankModel?: string;

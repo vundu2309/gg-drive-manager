@@ -10,6 +10,7 @@ export interface StoredAiConfig {
   geminiApiKey?: string;
   geminiModel?: string;
   openAiApiKey?: string;
+  openAiBaseUrl?: string;
   openAiModel?: string;
   voyageApiKey?: string;
   voyageEmbedModel?: string;
@@ -25,6 +26,7 @@ export interface ResolvedAiConfig {
   geminiApiKey: string;
   geminiModel: string;
   openAiApiKey: string;
+  openAiBaseUrl: string;
   openAiModel: string;
   voyageApiKey: string;
   voyageEmbedModel: string;
@@ -78,6 +80,10 @@ export async function saveAiConfigCookie(
       patch.openAiApiKey !== undefined
         ? patch.openAiApiKey
         : current?.openAiApiKey,
+    openAiBaseUrl:
+      patch.openAiBaseUrl !== undefined
+        ? patch.openAiBaseUrl
+        : current?.openAiBaseUrl,
     openAiModel:
       patch.openAiModel !== undefined
         ? patch.openAiModel
@@ -152,6 +158,13 @@ export async function getResolvedAiConfig(
     process.env.OPENAI_API_KEY ||
     ""
   ).trim();
+  const openAiBaseUrl = (
+    stored?.openAiBaseUrl ||
+    process.env.OPENAI_BASE_URL ||
+    "https://api.openai.com/v1"
+  )
+    .trim()
+    .replace(/\/$/, "");
   const voyageApiKey = (
     stored?.voyageApiKey ||
     process.env.VOYAGE_API_KEY ||
@@ -202,6 +215,7 @@ export async function getResolvedAiConfig(
     geminiApiKey,
     geminiModel,
     openAiApiKey,
+    openAiBaseUrl,
     openAiModel,
     voyageApiKey,
     voyageEmbedModel,
@@ -238,6 +252,7 @@ export async function getPublicAiConfig(
     hasOpenAiKey: Boolean(cfg.openAiApiKey),
     hasVoyageKey: Boolean(cfg.voyageApiKey),
     geminiModel: cfg.geminiModel,
+    openAiBaseUrl: cfg.openAiBaseUrl,
     openAiModel: cfg.openAiModel,
     voyageEmbedModel: cfg.voyageEmbedModel,
     voyageRerankModel: cfg.voyageRerankModel,

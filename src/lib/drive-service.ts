@@ -390,7 +390,10 @@ export const driveService = {
     return null;
   },
 
-  async readMediaForAi(item: DriveItem): Promise<{
+  async readMediaForAi(
+    item: DriveItem,
+    options?: { preferVideoThumbnail?: boolean }
+  ): Promise<{
     mimeType: string;
     base64: string;
     kind: "image" | "video" | "video-thumbnail" | "pdf";
@@ -456,7 +459,11 @@ export const driveService = {
 
       const MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024;
       try {
-        if (item.size > 0 && item.size <= MAX_INLINE_VIDEO_BYTES) {
+        if (
+          !options?.preferVideoThumbnail &&
+          item.size > 0 &&
+          item.size <= MAX_INLINE_VIDEO_BYTES
+        ) {
           const res = await drive.files.get(
             { fileId: item.id, alt: "media" },
             { responseType: "arraybuffer" }

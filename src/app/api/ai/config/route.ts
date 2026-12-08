@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
       geminiApiKey?: string;
       geminiModel?: string;
       openAiApiKey?: string;
+      openAiBaseUrl?: string;
       openAiModel?: string;
       voyageApiKey?: string;
       voyageEmbedModel?: string;
@@ -35,6 +36,9 @@ export async function POST(request: NextRequest) {
         ...(body.geminiApiKey ? { geminiApiKey: body.geminiApiKey.trim() } : {}),
         ...(body.geminiModel ? { geminiModel: body.geminiModel.trim() } : {}),
         ...(body.openAiApiKey ? { openAiApiKey: body.openAiApiKey.trim() } : {}),
+        ...(body.openAiBaseUrl
+          ? { openAiBaseUrl: body.openAiBaseUrl.trim().replace(/\/$/, "") }
+          : {}),
         ...(body.openAiModel ? { openAiModel: body.openAiModel.trim() } : {}),
         ...(body.voyageApiKey !== undefined
           ? { voyageApiKey: body.voyageApiKey.trim() }

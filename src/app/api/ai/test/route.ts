@@ -10,6 +10,7 @@ export async function POST(request: NextRequest) {
       geminiApiKey?: string;
       geminiModel?: string;
       openAiApiKey?: string;
+      openAiBaseUrl?: string;
       openAiModel?: string;
       voyageApiKey?: string;
       voyageEmbedModel?: string;
@@ -134,15 +135,22 @@ export async function POST(request: NextRequest) {
 
     if (provider === "openai") {
       const apiKey = (body.openAiApiKey || saved.openAiApiKey).trim();
+      const baseUrl = (
+        body.openAiBaseUrl ||
+        saved.openAiBaseUrl ||
+        "https://api.openai.com/v1"
+      )
+        .trim()
+        .replace(/\/$/, "");
       const model = (body.openAiModel || saved.openAiModel).trim();
       if (!apiKey) {
         return NextResponse.json(
-          { ok: false, error: "Chưa nhập OpenAI API Key." },
+          { ok: false, error: "Chưa nhập API Key." },
           { status: 400 }
         );
       }
 
-      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      const res = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

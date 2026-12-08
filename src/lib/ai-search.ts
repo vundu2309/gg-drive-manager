@@ -276,9 +276,13 @@ async function computeEmbeddingsDetailed(
     }
 
     if (cfg.provider === "openai") {
+      const openAiBase = (cfg.openAiBaseUrl || "https://api.openai.com/v1").replace(
+        /\/$/,
+        ""
+      );
       const allVectors: number[][] = [];
       for (const chunk of chunks) {
-        const res = await fetch("https://api.openai.com/v1/embeddings", {
+        const res = await fetch(`${openAiBase}/embeddings`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -681,7 +685,11 @@ async function captionMediaWithAi(
     }
 
     if (cfg.provider === "openai" && media.mimeType.startsWith("image/")) {
-      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      const openAiBase = (cfg.openAiBaseUrl || "https://api.openai.com/v1").replace(
+        /\/$/,
+        ""
+      );
+      const res = await fetch(`${openAiBase}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -712,6 +720,35 @@ async function captionMediaWithAi(
       const text: string = data?.choices?.[0]?.message?.content || "";
       return text.trim() || null;
     }
+
+    if (
+      cfg.provider === "ollama" &&
+      cfg.ollamaBaseUrl &&
+      cfg.ollamaModel &&
+      media.mimeType.startsWith("image/")
+    ) {
+      const res = await fetch(`${cfg.ollamaBaseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: cfg.ollamaModel,
+          stream: false,
+          messages: [
+            {
+              role: "user",
+              content: `Tên tệp: "${item.name}". ${kindPrompt}`,
+              images: [media.base64],
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        message?: { content?: string };
+      };
+      return data?.message?.content?.trim() || null;
+    }
   } catch {
     return null;
   }
@@ -740,7 +777,8 @@ export async function analyzeAndIndexMediaBatch(
   );
   const supportsLlmVision =
     (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
-    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey));
+    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||
+    (cfg.provider === "ollama" && Boolean(cfg.ollamaBaseUrl && cfg.ollamaModel));
 
   if (!useVoyageMultimodal && !supportsLlmVision) {
     throw new AiNotConfiguredError(
