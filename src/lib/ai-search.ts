@@ -249,6 +249,93 @@ interface HydratedMediaPart {
   kind: "image" | "video" | "video-thumbnail" | "pdf";
 }
 
+interface QueryConstraints {
+  requestedCount?: number;
+  wantsAll: boolean;
+  sortPreference?: "size_desc" | "size_asc" | "newest" | "oldest";
+  typeMatcher?: (item: DriveItem) => boolean;
+  typeLabel?: string;
+}
+
+export function extractQueryConstraints(query: string): QueryConstraints {
+  const lower = query.toLowerCase();
+
+  // Remove size/time/year numbers so they are never mistaken for file counts
+  const cleanedForCount = lower
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:kb|mb|gb|tb|bytes?)\b/gi, " ")
+    .replace(/\b(?:19|20)\d{2}\b/g, " ")
+    .replace(/\b\d+\s*(?:ngày|ngay|tuần|tuan|tháng|thang|năm|nam|giờ|gio|phút|phut|days?|weeks?|months?|years?)\b/gi, " ")
+    .replace(/\bq[1-4]\b/gi, " ");
+
+  let requestedCount: number | undefined;
+  const countPatterns = [
+    /\btop\s+(\d{1,3})\b/i,
+    /\b(\d{1,3})\s*(?:file|files|tệp|tep|tập tin|tap tin|ảnh|anh|hình|hinh|image|images|photo|photos|video|videos|clip|mp4|pdf|tài liệu|tai lieu|thư mục|thu muc|folder|folders|mục|muc|cái|cai|kết quả|ket qua)\b/i,
+    /\b(?:lấy|lay|tìm|tim|cho tôi|cho toi|liệt kê|liet ke|hiện|hien|show|list|get|find)\s+(?:đúng\s+|ra\s+)?(\d{1,3})\b/i,
+  ];
+
+  for (const pattern of countPatterns) {
+    const match = cleanedForCount.match(pattern);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (n >= 1 && n <= 100) {
+        requestedCount = n;
+        break;
+      }
+    }
+  }
+
+  const wantsAll =
+    !requestedCount &&
+    /(?:tất cả|tat ca|toàn bộ|toan bo|\ball\b)/i.test(lower);
+
+  let sortPreference: QueryConstraints["sortPreference"];
+  if (/(?:nặng nhất|nang nhat|lớn nhất|lon nhat|dung lượng lớn|largest|biggest|heaviest)/i.test(lower)) {
+    sortPreference = "size_desc";
+  } else if (/(?:nhẹ nhất|nhe nhat|nhỏ nhất|nho nhat|smallest|lightest)/i.test(lower)) {
+    sortPreference = "size_asc";
+  } else if (/(?:mới nhất|moi nhat|gần đây nhất|gan day nhat|latest|newest|recent)/i.test(lower)) {
+    sortPreference = "newest";
+  } else if (/(?:cũ nhất|cu nhat|lâu nhất|lau nhat|oldest)/i.test(lower)) {
+    sortPreference = "oldest";
+  }
+
+  let typeMatcher: ((item: DriveItem) => boolean) | undefined;
+  let typeLabel: string | undefined;
+
+  if (/(?:^|\s)(?:video|mp4|clip|mov|webm)(?:\s|$)/i.test(lower)) {
+    typeMatcher = (i) => !i.isFolder && i.mimeType.startsWith("video/");
+    typeLabel = "video";
+  } else if (/(?:^|\s)(?:ảnh|anh|hình|hinh|image|images|photo|photos|jpg|jpeg|png|webp)(?:\s|$)/i.test(lower)) {
+    typeMatcher = (i) => !i.isFolder && i.mimeType.startsWith("image/");
+    typeLabel = "hình ảnh";
+  } else if (/(?:^|\s)pdf(?:\s|$)/i.test(lower)) {
+    typeMatcher = (i) =>
+      !i.isFolder &&
+      (i.mimeType === "application/pdf" || i.name.toLowerCase().endsWith(".pdf"));
+    typeLabel = "PDF";
+  } else if (/(?:^|\s)(?:thư mục|thu muc|folder|folders)(?:\s|$)/i.test(lower)) {
+    typeMatcher = (i) => i.isFolder;
+    typeLabel = "thư mục";
+  } else if (/(?:^|\s)(?:zip|rar|7z|file nén|file nen|nén)(?:\s|$)/i.test(lower)) {
+    typeMatcher = (i) =>
+      !i.isFolder &&
+      (/\.(zip|rar|7z|tar|gz)$/i.test(i.name) ||
+        i.mimeType.includes("zip") ||
+        i.mimeType.includes("rar"));
+    typeLabel = "file nén";
+  } else if (/(?:^|\s)(?:excel|xlsx|sheet|bảng tính|bang tinh|csv)(?:\s|$)/i.test(lower)) {
+    typeMatcher = (i) =>
+      !i.isFolder &&
+      (i.mimeType.includes("spreadsheet") ||
+        i.mimeType.includes("excel") ||
+        /\.(xlsx|xls|csv)$/i.test(i.name));
+    typeLabel = "bảng tính";
+  }
+
+  return { requestedCount, wantsAll, sortPreference, typeMatcher, typeLabel };
+}
+
 function buildRagPrompt(
   query: string,
   candidates: Array<{
@@ -259,9 +346,10 @@ function buildRagPrompt(
   }>,
   usedEmbeddings: boolean,
   history: AiConversationTurnInput[],
-  attachedMedia: HydratedMediaPart[]
+  attachedMedia: HydratedMediaPart[],
+  constraints: QueryConstraints
 ): string {
-  const payload = candidates.slice(0, 50).map((c) => ({
+  const payload = candidates.map((c) => ({
     id: c.file.id,
     name: c.file.name,
     mimeType: c.file.mimeType,
@@ -312,6 +400,12 @@ function buildRagPrompt(
           .join("; ")}. Hãy xem/đọc trực tiếp nội dung đính kèm để mô tả chính xác khi người dùng hỏi!\n`
       : "";
 
+  const countRule = constraints.requestedCount
+    ? `3. NGƯỜI DÙNG YÊU CẦU ĐÚNG ${constraints.requestedCount} TỆP. Hãy trả về ĐÚNG ${constraints.requestedCount} tệp phù hợp nhất trong mảng \`matches\` (KHÔNG tự ý dừng ở 10 tệp). Nếu danh sách ứng viên có ít hơn ${constraints.requestedCount} tệp phù hợp, hãy trả về tất cả các tệp phù hợp và nói rõ trong \`answer\` chỉ có X/${constraints.requestedCount} tệp.`
+    : constraints.wantsAll
+      ? `3. Người dùng yêu cầu liệt kê TẤT CẢ tệp phù hợp. Hãy trả về toàn bộ các tệp phù hợp trong danh sách ứng viên (tối đa 50 tệp), KHÔNG tự ý cắt xuống 10 tệp.`
+      : `3. Chọn các tệp thực sự phù hợp (tối đa 15 tệp), sắp xếp theo độ liên quan giảm dần.`;
+
   return `Bạn là trợ lý AI RAG hội thoại nhiều lượt chuyên tìm kiếm và phân tích tệp Google Drive của người dùng.
 Hôm nay là: ${new Date().toISOString().slice(0, 10)}.
 ${historySection}${mediaSection}
@@ -324,7 +418,7 @@ ${JSON.stringify(payload)}
 QUY TẮC BẮT BUỘC:
 1. Nếu người dùng hỏi nối tiếp bằng đại từ như "các file đó", "những file trên", "file này", "nội dung của chúng là gì", HÃY TẬP TRUNG TRỰC TIẾP vào các tệp có \`isFromPreviousTurn: true\` và đọc \`contentExcerpt\` / hình ảnh đính kèm để trả lời chính xác từng tệp (KHÔNG tự ý chuyển sang tệp khác không liên quan!).
 2. Nếu \`contentExcerpt\` có mã nguồn/văn bản hoặc có hình ảnh đính kèm, hãy tóm tắt nội dung THỰC TẾ bên trong vào trường \`answer\`. Nếu tệp là định dạng không đọc được nội dung (ví dụ .mp4, .rar, file nhị phân không có ảnh đính kèm), hãy nói thẳng rằng hiện chỉ có metadata của tệp đó.
-3. Chọn các tệp thực sự phù hợp (tối đa 10 tệp), sắp xếp theo độ liên quan giảm dần.
+${countRule}
 
 Trả về JSON hợp lệ theo đúng schema sau (không bọc markdown):
 {
@@ -498,6 +592,8 @@ export async function runRealAiSearch(
         ? cfg.openAiModel
         : cfg.ollamaModel;
 
+  const constraints = extractQueryConstraints(trimmed);
+
   // Stage 1: Real Vector Embeddings + Cosine Similarity
   const { ranked, usedEmbeddings } = await rankByVectorSimilarity(
     trimmed,
@@ -505,10 +601,57 @@ export async function runRealAiSearch(
     cfg
   );
 
-  // Pin previous-turn context files at the top so follow-up questions ("các file đó") never lose them
+  // Build smart priority pool across ALL scanned files when user asks for specific type / sort / count
+  const byId = new Map(ranked.map((r) => [r.file.id, r]));
+  let priorityEntries: Array<{ file: DriveItem; similarity: number }> = [];
+
+  if (constraints.typeMatcher || constraints.sortPreference) {
+    let pool = constraints.typeMatcher
+      ? ranked.filter((r) => constraints.typeMatcher!(r.file))
+      : ranked.filter((r) => !r.file.isFolder);
+
+    if (constraints.sortPreference === "size_desc") {
+      pool = [...pool].sort((a, b) => b.file.size - a.file.size);
+    } else if (constraints.sortPreference === "size_asc") {
+      pool = [...pool].sort((a, b) => a.file.size - b.file.size);
+    } else if (constraints.sortPreference === "newest") {
+      pool = [...pool].sort(
+        (a, b) =>
+          new Date(b.file.modifiedTime).getTime() -
+          new Date(a.file.modifiedTime).getTime()
+      );
+    } else if (constraints.sortPreference === "oldest") {
+      pool = [...pool].sort(
+        (a, b) =>
+          new Date(a.file.modifiedTime).getTime() -
+          new Date(b.file.modifiedTime).getTime()
+      );
+    }
+    priorityEntries = pool;
+  }
+
+  // Pin previous-turn context files, then priority pool, then semantic ranked files
+  const candidateLimit = constraints.requestedCount
+    ? Math.min(120, Math.max(60, constraints.requestedCount + 20))
+    : constraints.wantsAll
+      ? 100
+      : 50;
+
+  const seenIds = new Set<string>();
+  const mergedCandidates: Array<{ file: DriveItem; similarity: number }> = [];
+  const pushUnique = (list: Array<{ file: DriveItem; similarity: number }>) => {
+    for (const entry of list) {
+      if (mergedCandidates.length >= candidateLimit) break;
+      if (seenIds.has(entry.file.id)) continue;
+      seenIds.add(entry.file.id);
+      mergedCandidates.push(entry);
+    }
+  };
+
   const contextRanked = ranked.filter((r) => contextIdSet.has(r.file.id));
-  const otherRanked = ranked.filter((r) => !contextIdSet.has(r.file.id));
-  const mergedCandidates = [...contextRanked, ...otherRanked].slice(0, 50);
+  pushUnique(contextRanked);
+  pushUnique(priorityEntries);
+  pushUnique(ranked);
 
   // Hydrate real content (text/code/Docs) & Vision images for context files (or top 4 relevant files)
   const filesToInspect =
@@ -586,16 +729,19 @@ export async function runRealAiSearch(
     })),
     usedEmbeddings,
     history,
-    attachedMedia
+    attachedMedia,
+    constraints
   );
 
   const llmResult = await callLlm(prompt, cfg, attachedMedia);
 
-  const byId = new Map(ranked.map((r) => [r.file.id, r]));
-  const items: AiSearchMatch[] = (llmResult.matches || [])
+  const seenMatchIds = new Set<string>();
+  let items: AiSearchMatch[] = (llmResult.matches || [])
     .map((m): AiSearchMatch | null => {
+      if (seenMatchIds.has(m.id)) return null;
       const entry = byId.get(m.id);
       if (!entry) return null;
+      seenMatchIds.add(m.id);
       return {
         ...entry.file,
         relevanceScore: Math.min(
@@ -609,6 +755,32 @@ export async function runRealAiSearch(
       };
     })
     .filter((x): x is AiSearchMatch => x !== null);
+
+  // Enforce exact requestedCount if the user explicitly asked for N files
+  if (constraints.requestedCount) {
+    if (items.length > constraints.requestedCount) {
+      items = items.slice(0, constraints.requestedCount);
+    } else if (
+      items.length < constraints.requestedCount &&
+      priorityEntries.length > 0
+    ) {
+      for (const entry of priorityEntries) {
+        if (items.length >= constraints.requestedCount) break;
+        if (seenMatchIds.has(entry.file.id)) continue;
+        seenMatchIds.add(entry.file.id);
+        items.push({
+          ...entry.file,
+          relevanceScore: 80,
+          ...(usedEmbeddings
+            ? { vectorSimilarity: Math.round(entry.similarity * 100) }
+            : {}),
+          matchReason: constraints.typeLabel
+            ? `Tệp ${constraints.typeLabel} phù hợp tiêu chí`
+            : "Phù hợp tiêu chí sắp xếp",
+        });
+      }
+    }
+  }
 
   return {
     query: trimmed,

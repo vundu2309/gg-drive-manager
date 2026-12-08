@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DriveItem } from "@/types/drive";
-import { AiNotConfiguredError, runRealAiSearch } from "@/lib/ai-search";
+import {
+  AiNotConfiguredError,
+  extractQueryConstraints,
+  runRealAiSearch,
+} from "@/lib/ai-search";
 import * as aiConfig from "@/lib/ai-config";
 
 function makeFiles(count: number): DriveItem[] {
@@ -384,5 +388,94 @@ describe("runRealAiSearch", () => {
       mimeType: "image/jpeg",
       data: "THUMBDATA",
     });
+  });
+
+  it("extracts exact requested count without confusing sizes, dates, or years", () => {
+    expect(extractQueryConstraints("Tìm 20 file ảnh gần nhất").requestedCount).toBe(20);
+    expect(extractQueryConstraints("Cho tôi top 15 file nặng nhất")).toMatchObject({
+      requestedCount: 15,
+      sortPreference: "size_desc",
+    });
+    expect(
+      extractQueryConstraints("Tìm file lớn hơn 5MB trong 7 ngày qua năm 2026")
+        .requestedCount
+    ).toBeUndefined();
+    expect(extractQueryConstraints("Liệt kê tất cả file mp4")).toMatchObject({
+      wantsAll: true,
+      typeLabel: "video",
+    });
+  });
+
+  it("enforces exact requestedCount (both top-up when LLM returns too few and trim when too many)", async () => {
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const mp4Files: DriveItem[] = Array.from({ length: 25 }, (_, i) => ({
+      id: `mp4-${i}`,
+      name: `clip-${i}.mp4`,
+      mimeType: "video/mp4",
+      isFolder: false,
+      size: (i + 1) * 100_000,
+      modifiedTime: "2026-12-01T10:00:00.000Z",
+      createdTime: "2026-12-01T10:00:00.000Z",
+      parents: ["root"],
+      starred: false,
+      trashed: false,
+    }));
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          requests: Array<unknown>;
+        };
+        return new Response(
+          JSON.stringify({
+            embeddings: body.requests.map(() => ({ values: [1, 0] })),
+          }),
+          { status: 200 }
+        );
+      }
+      // Simulate LLM lazily returning only 5 matches
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      answer: "Đây là các file video mp4.",
+                      interpretedIntent: "Tìm 20 video mp4",
+                      explanation: "Đã tìm thấy video.",
+                      matches: [0, 1, 2, 3, 4].map((n) => ({
+                        id: `mp4-${n}`,
+                        relevanceScore: 95,
+                        matchReason: "Video MP4",
+                      })),
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const res20 = await runRealAiSearch("tìm 20 video mp4", mp4Files);
+    expect(res20.items).toHaveLength(20);
+
+    const res3 = await runRealAiSearch("lấy 3 video mp4", mp4Files);
+    expect(res3.items).toHaveLength(3);
   });
 });
