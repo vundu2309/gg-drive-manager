@@ -69,9 +69,35 @@ export function AdminUsersModal({
   }
 
   useEffect(() => {
-    if (open) {
-      loadUsers();
-    }
+    if (!open) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/users");
+        const data = (await res.json()) as {
+          users?: AdminUserItem[];
+          error?: string;
+        };
+        if (cancelled) return;
+        if (!res.ok) {
+          setError(data.error || "Không thể tải danh sách người dùng.");
+          return;
+        }
+        setError(null);
+        setUsers(data.users || []);
+      } catch {
+        if (!cancelled) {
+          setError("Lỗi kết nối khi tải danh sách người dùng.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   async function handleUpdateUser(
