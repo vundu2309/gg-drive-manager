@@ -669,7 +669,9 @@ async function captionMediaWithAi(
         : "Hãy quan sát kỹ hình ảnh này và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (ngoại hình, trang phục, biểu cảm, tư thế), (2) Hành động hoặc nội dung chính, (3) Bối cảnh, đồ vật xung quanh, màu sắc, phong cách (ảnh thật/3D/hoạt hình/meme), (4) Toàn bộ chữ/caption xuất hiện trong ảnh (nếu có).";
 
   const fullPrompt = options?.question
-    ? `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`
+    ? isDetailed
+      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ hình ảnh và TRẢ LỜI TRỰC TIẾP, CHI TIẾT, CỤ THỂ câu hỏi của người dùng bằng tiếng Việt (không né tránh, không lặp lại chung chung): "${options.question}"`
+      : `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`
     : `Tên tệp: "${item.name}". ${kindPrompt}`;
   const maxTokens = isDetailed ? 750 : 450;
 

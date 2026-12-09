@@ -267,9 +267,16 @@ export async function POST(request: NextRequest) {
               ? rawCorrectionDesc
               : "";
 
-          // If user gave a natural correction without repeating the filename, resolve target file from recent chat turns
+          const isVisualFollowUp =
+            !correctionDesc &&
+            /(?:trong ảnh|trong hình|trong video|ảnh đó|ảnh này|ảnh trên|video đó|video này|video trên|chi tiết|kỹ hơn|rõ hơn|cụ thể|hành động gì|đang làm gì|làm gì|mặc gì|biểu cảm|tư thế|nhìn kỹ|soi kỹ)/i.test(
+              userQuery
+            );
+
+          // If user gave a natural correction or visual follow-up without repeating the filename,
+          // resolve the target file from recent chat turns
           let targetFileForAction = mentionedFile;
-          if (!targetFileForAction && correctionDesc) {
+          if (!targetFileForAction && (correctionDesc || isVisualFollowUp)) {
             const recentText = uiMessages
               .slice(-6, -1)
               .reverse()
@@ -310,6 +317,7 @@ export async function POST(request: NextRequest) {
               }
             } else {
               const wantsDetailed =
+                isVisualFollowUp ||
                 /chi tiết|kỹ hơn|rõ hơn|cụ thể hơn|phân tích sâu|quét lại|xem lại|detail/i.test(
                   userQuery
                 );
