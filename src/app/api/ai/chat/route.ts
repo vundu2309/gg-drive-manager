@@ -25,7 +25,7 @@ import {
   searchDriveForAgent,
   updateFileDescriptionForAgent,
 } from "@/lib/ai-search";
-import type { AiSearchMatch, DriveItem } from "@/types/drive";
+import type { AiSearchMatch, ChatReplyTarget, DriveItem } from "@/types/drive";
 
 export const maxDuration = 60;
 
@@ -129,10 +129,81 @@ function normalizeSortBy(
   return "relevance";
 }
 
+function extractReplyTargets(
+  bodyReplyContext: unknown,
+  messages: UIMessage[]
+): ChatReplyTarget[] {
+  const candidates = Array.isArray(bodyReplyContext)
+    ? bodyReplyContext
+    : (() => {
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (messages[i].role === "user") {
+            const meta = messages[i].metadata as
+              | { replyTargets?: unknown }
+              | undefined;
+            if (Array.isArray(meta?.replyTargets)) return meta.replyTargets;
+            break;
+          }
+        }
+        return [];
+      })();
+
+  const valid: ChatReplyTarget[] = [];
+  for (const item of candidates) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (
+      obj.kind === "message" &&
+      typeof obj.messageId === "string" &&
+      typeof obj.excerpt === "string" &&
+      (obj.role === "user" || obj.role === "assistant")
+    ) {
+      valid.push({
+        kind: "message",
+        messageId: obj.messageId,
+        role: obj.role,
+        excerpt: obj.excerpt.slice(0, 400),
+      });
+    } else if (
+      obj.kind === "file" &&
+      typeof obj.fileId === "string" &&
+      typeof obj.fileName === "string"
+    ) {
+      valid.push({
+        kind: "file",
+        fileId: obj.fileId,
+        fileName: obj.fileName,
+        mimeType:
+          typeof obj.mimeType === "string"
+            ? obj.mimeType
+            : "application/octet-stream",
+        isFolder: Boolean(obj.isFolder),
+        size: typeof obj.size === "number" ? obj.size : undefined,
+        cachedExcerpt:
+          typeof obj.cachedExcerpt === "string"
+            ? obj.cachedExcerpt.slice(0, 600)
+            : undefined,
+      });
+    }
+  }
+  return valid.slice(0, 5);
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json()) as { messages?: UIMessage[] };
+    const body = (await request.json()) as {
+      messages?: UIMessage[];
+      replyContext?: ChatReplyTarget[];
+    };
     const uiMessages = Array.isArray(body.messages) ? body.messages : [];
+    const replyTargets = extractReplyTargets(body.replyContext, uiMessages);
+    const repliedMessage = replyTargets.find(
+      (t): t is Extract<ChatReplyTarget, { kind: "message" }> =>
+        t.kind === "message"
+    );
+    const repliedFiles = replyTargets.filter(
+      (t): t is Extract<ChatReplyTarget, { kind: "file" }> => t.kind === "file"
+    );
 
     if (uiMessages.length === 0) {
       return NextResponse.json(
@@ -219,12 +290,34 @@ export async function POST(request: NextRequest) {
       sanitizeMessagesForModel(uiMessages)
     );
 
+    const replyPromptParts: string[] = [];
+    if (repliedMessage) {
+      replyPromptParts.push(
+        `[TIN NHẮN ĐƯỢC NGƯỜI DÙNG TRẢ LỜI TRỰC TIẾP]\n- Vai trò: ${repliedMessage.role === "assistant" ? "AI" : "Người dùng"}\n- Nội dung trích dẫn: "${repliedMessage.excerpt}"\nHãy bám trực tiếp vào nội dung tin nhắn này khi trả lời.`
+      );
+    }
+    if (repliedFiles.length > 0) {
+      replyPromptParts.push(
+        `[TỆP ĐƯỢC NGƯỜI DÙNG CHỌN TRẢ LỜI TRỰC TIẾP]\n${repliedFiles
+          .map(
+            (f) =>
+              `- Tên: ${f.fileName} (fileId: ${f.fileId}, loại: ${f.mimeType})${
+                f.cachedExcerpt ? ` — Mô tả hiện có: ${f.cachedExcerpt.slice(0, 300)}` : ""
+              }`
+          )
+          .join("\n")}\nHãy tập trung trực tiếp vào các tệp trên (nếu cần đọc/cập nhật mô tả thì dùng đúng fileId này).`
+      );
+    }
+    const replyPromptBlock =
+      replyPromptParts.length > 0 ? `\n\n${replyPromptParts.join("\n\n")}` : "";
+
     // For Ollama vision/chat models without native tool calling (e.g. qwen2.5vl:7b),
     // automatically retrieve Drive context / inspect mentioned files server-side and inject into system prompt!
     let preFetchedContextBlock = "";
     if (!supportsToolCalling) {
       const userQuery = extractLastUserText(uiMessages);
       const isGreeting =
+        replyTargets.length === 0 &&
         /^(hi|hello|hey|chào|xin chào|chao|chao xin|alo|test)\b[\s!?.]*$/i.test(
           userQuery.trim()
         );
@@ -232,6 +325,18 @@ export async function POST(request: NextRequest) {
         try {
           const allFiles = await getDriveFiles(false);
           const lowerQ = userQuery.toLowerCase();
+
+          // Highest priority: explicit file(s) selected via Reply UI
+          const resolvedRepliedFiles = repliedFiles
+            .map(
+              (rf) =>
+                allFiles.find((f) => f.id === rf.fileId) ||
+                allFiles.find(
+                  (f) => f.name.toLowerCase() === rf.fileName.toLowerCase()
+                )
+            )
+            .filter((f): f is DriveItem => Boolean(f));
+
           // Check if user explicitly named a file in this turn (e.g., Uo9ALT-l.mp4)
           const mentionedFile = allFiles.find(
             (f) => !f.isFolder && f.name.length >= 4 && lowerQ.includes(f.name.toLowerCase())
@@ -273,9 +378,53 @@ export async function POST(request: NextRequest) {
               userQuery
             );
 
+          // If user replied to multiple files (e.g. compare 2+ files), inspect all of them directly
+          if (resolvedRepliedFiles.length > 1) {
+            const wantsDetailed =
+              isVisualFollowUp ||
+              /chi tiết|kỹ hơn|rõ hơn|cụ thể hơn|so sánh|phân tích|quét lại|xem lại|detail/i.test(
+                userQuery
+              );
+            hadInspectTool = true;
+            const inspectedList = await Promise.all(
+              resolvedRepliedFiles.slice(0, 4).map(async (file) => ({
+                file,
+                inspected: await inspectSingleFileForAgent({
+                  file,
+                  userEmail,
+                  question: userQuery,
+                  detailed: wantsDetailed,
+                  contentLoader: (item) => driveService.readFileContentForAi(item),
+                  mediaLoader: (item) =>
+                    driveService.readMediaForAi(item, {
+                      preferVideoThumbnail: true,
+                    }),
+                }),
+              }))
+            );
+            lastTotalScanned = allFiles.length;
+            lastToolMatches = inspectedList.map(({ file, inspected }) => ({
+              ...file,
+              relevanceScore: 98,
+              matchReason: inspected.content.slice(0, 120),
+            }));
+            preFetchedContextBlock = `\n\n[Dữ liệu ${inspectedList.length} tệp người dùng đang trả lời trực tiếp]\n${inspectedList
+              .map(
+                ({ file, inspected }, idx) =>
+                  `${idx + 1}. ${file.name} (${file.mimeType}, ${(file.size / (1024 * 1024)).toFixed(2)} MB)\n   Nội dung (${inspected.source}): ${inspected.content}`
+              )
+              .join("\n")}`;
+          } else {
           // If user gave a natural correction or visual follow-up without repeating the filename,
-          // resolve the target file from recent chat turns
-          let targetFileForAction = mentionedFile;
+          // resolve the target file from Reply UI first, then mentionedFile, then repliedMessage/recent turns
+          let targetFileForAction: DriveItem | undefined =
+            resolvedRepliedFiles[0] || mentionedFile;
+          if (!targetFileForAction && repliedMessage) {
+            const repliedLower = repliedMessage.excerpt.toLowerCase();
+            targetFileForAction = allFiles.find(
+              (f) => !f.isFolder && f.name.length >= 4 && repliedLower.includes(f.name.toLowerCase())
+            );
+          }
           if (!targetFileForAction && (correctionDesc || isVisualFollowUp)) {
             const recentText = uiMessages
               .slice(-6, -1)
@@ -512,6 +661,7 @@ export async function POST(request: NextRequest) {
               preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp): KHÔNG TÌM THẤY tệp nào khớp với yêu cầu này trong Google Drive của người dùng. Hãy thông báo rõ ràng rằng hiện không tìm thấy tệp phù hợp trong kho Drive, TUYỆT ĐỐI KHÔNG hướng dẫn tìm kiếm trên Google Images hay bất kỳ trang web bên ngoài nào.]`;
             }
           }
+          }
         } catch {
           // Proceed with conversational answer even if pre-fetch fails
         }
@@ -549,7 +699,7 @@ Nguyên tắc làm việc:
    - \`get_drive_stats\`: thống kê tổng số tệp, dung lượng và phân bổ loại tệp.
    - \`analyze_media_batch\`: quét & lập chỉ mục mô tả nội dung cho hàng loạt ảnh/video mới vào pgvector khi người dùng yêu cầu.
 3. Khi người dùng nói "thử lại đi / tôi vừa thêm", hãy gọi lại \`search_drive_files\` với \`sortBy: "newest"\` theo đúng chủ đề lượt ngay trước, và nếu là video/ảnh mới upload có tên dạng mã, hãy gọi \`inspect_file_content\` để xem trực tiếp nội dung bên trong!
-4. TUYỆT ĐỐI KHÔNG tự bịa tên tệp hoặc lấy nhầm tệp từ chủ đề cũ không liên quan.`
+4. TUYỆT ĐỐI KHÔNG tự bịa tên tệp hoặc lấy nhầm tệp từ chủ đề cũ không liên quan.${replyPromptBlock}`
         : `Bạn là Trợ lý AI thân thiện, thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 Hãy trò chuyện tự nhiên, lịch sự và đầy đủ câu cú bằng tiếng Việt (KHÔNG bao giờ chỉ in mỗi tên tệp cộc lốc, và nếu người dùng trò chuyện bình thường thì trả lời thân thiện như một trợ lý thực thụ).
@@ -559,7 +709,7 @@ Quy tắc bắt buộc khi trả lời về tệp:
 - TUYỆT ĐỐI KHÔNG tự bịa nội dung hoặc sao chép mô tả của tệp này gán sang tệp khác. Nếu tệp ghi \`Chưa có mô tả nội dung\`, hãy nói rõ là tệp đó chưa được phân tích mô tả (không dùng mô tả của tệp khác trong hội thoại hay danh sách).
 - TUYỆT ĐỐI KHÔNG hướng dẫn người dùng ra Google Images, Google Search hay bất kỳ trang web bên ngoài nào — bạn CHỈ tìm kiếm và trả lời dựa trên dữ liệu tệp trong kho Google Drive của người dùng.
 - KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.
-- QUY TẮC NGÔN NGỮ BẮT BUỘC: Viết 100% bằng tiếng Việt tự nhiên; TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / chữ Hán (ví dụ: 裸体, 西装...) vào câu trả lời (nếu mô tả nguồn có lẫn chữ Trung, hãy tự dịch sang tiếng Việt chuẩn).${preFetchedContextBlock}`,
+- QUY TẮC NGÔN NGỮ BẮT BUỘC: Viết 100% bằng tiếng Việt tự nhiên; TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / chữ Hán (ví dụ: 裸体, 西装...) vào câu trả lời (nếu mô tả nguồn có lẫn chữ Trung, hãy tự dịch sang tiếng Việt chuẩn).${replyPromptBlock}${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
         ? {

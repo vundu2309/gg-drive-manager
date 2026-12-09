@@ -13,9 +13,11 @@ import {
   Brain,
   CheckCircle2,
   ChevronDown,
+  CornerUpLeft,
   Cpu,
   Database,
   Loader2,
+  Paperclip,
   SendHorizontal,
   Settings2,
   Sparkles,
@@ -28,6 +30,7 @@ import { formatBytes, formatRelativeDate } from "@/lib/format";
 import type {
   AiConfigPublic,
   AiSearchResponse,
+  ChatReplyTarget,
   DriveItem,
 } from "@/types/drive";
 
@@ -249,9 +252,12 @@ export function AiAssistantPanel({
   const [collapsedReasoningIds, setCollapsedReasoningIds] = useState<Record<string, boolean>>({});
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
+  const [replyTargets, setReplyTargets] = useState<ChatReplyTarget[]>([]);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const messageNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastExternalIdRef = useRef<number>(0);
   const hydratedOnceRef = useRef<boolean>(false);
 
@@ -473,6 +479,7 @@ export function AiAssistantPanel({
       setMessages([]);
       setExpandedToolIds({});
       setCollapsedReasoningIds({});
+      setReplyTargets([]);
       setConfirmClearOpen(false);
       setSyncProgress(null);
       setSyncNotice("Đã xóa toàn bộ lịch sử hội thoại.");
@@ -481,10 +488,75 @@ export function AiAssistantPanel({
     }
   }
 
+  function addReplyTarget(target: ChatReplyTarget) {
+    setReplyTargets((prev) => {
+      if (target.kind === "message") {
+        // Keep at most one quoted message alongside any attached file replies
+        const withoutMessage = prev.filter((item) => item.kind !== "message");
+        const alreadySame = prev.some(
+          (item) => item.kind === "message" && item.messageId === target.messageId
+        );
+        if (alreadySame) return prev;
+        return [target, ...withoutMessage];
+      }
+      if (prev.some((item) => item.kind === "file" && item.fileId === target.fileId)) {
+        return prev;
+      }
+      const fileCount = prev.filter((item) => item.kind === "file").length;
+      if (fileCount >= 4) {
+        return prev;
+      }
+      return [...prev, target];
+    });
+    setTimeout(() => inputRef.current?.focus(), 30);
+  }
+
+  function removeReplyTarget(target: ChatReplyTarget) {
+    setReplyTargets((prev) =>
+      prev.filter((item) => {
+        if (target.kind === "message" && item.kind === "message") {
+          return item.messageId !== target.messageId;
+        }
+        if (target.kind === "file" && item.kind === "file") {
+          return item.fileId !== target.fileId;
+        }
+        return true;
+      })
+    );
+  }
+
+  function isFileInReply(fileId: string): boolean {
+    return replyTargets.some((t) => t.kind === "file" && t.fileId === fileId);
+  }
+
+  function scrollToMessage(messageId: string) {
+    const node = messageNodeRefs.current[messageId];
+    if (!node) return;
+    node.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlightedMsgId(messageId);
+    setTimeout(() => {
+      setHighlightedMsgId((cur) => (cur === messageId ? null : cur));
+    }, 1400);
+  }
+
   function handleSend(textToSend?: string) {
     const q = (textToSend ?? input).trim();
     if (!q || isStreaming) return;
     setInput("");
+    if (replyTargets.length > 0 && textToSend === undefined) {
+      const currentTargets = [...replyTargets];
+      setReplyTargets([]);
+      sendMessage(
+        {
+          text: q,
+          metadata: { replyTargets: currentTargets },
+        },
+        {
+          body: { replyContext: currentTargets },
+        }
+      );
+      return;
+    }
     sendMessage({ text: q });
   }
 
@@ -719,10 +791,78 @@ export function AiAssistantPanel({
                 )
                 .map((p) => p.text)
                 .join("\n");
+              const msgReplyTargets = (
+                message.metadata as { replyTargets?: ChatReplyTarget[] } | undefined
+              )?.replyTargets;
+              const isHighlighted = highlightedMsgId === message.id;
+
               return (
-                <div key={message.id} className="flex justify-end">
-                  <div className="max-w-[88%] rounded-2xl rounded-br-md bg-[#18181B] px-3.5 py-2 text-[13px] leading-relaxed text-white">
-                    {userText}
+                <div
+                  key={message.id}
+                  ref={(el) => {
+                    messageNodeRefs.current[message.id] = el;
+                  }}
+                  className={`group flex flex-col items-end gap-1 rounded-xl transition-colors duration-300 ${
+                    isHighlighted ? "bg-indigo-50/70 p-1" : ""
+                  }`}
+                >
+                  {Array.isArray(msgReplyTargets) && msgReplyTargets.length > 0 && (
+                    <div className="flex max-w-[88%] flex-wrap justify-end gap-1">
+                      {msgReplyTargets.map((target) =>
+                        target.kind === "message" ? (
+                          <button
+                            key={`rm-${target.messageId}`}
+                            type="button"
+                            onClick={() => scrollToMessage(target.messageId)}
+                            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border border-[#E7E6E2] bg-[#FAF9F7] px-2 py-0.5 text-[11px] text-[#52525B] transition-colors hover:border-indigo-300 hover:bg-indigo-50/50"
+                          >
+                            <CornerUpLeft className="h-3 w-3 shrink-0 text-indigo-500" />
+                            <span className="shrink-0 font-medium text-[#18181B]">
+                              {target.role === "assistant" ? "AI:" : "Bạn:"}
+                            </span>
+                            <span className="truncate">{target.excerpt}</span>
+                          </button>
+                        ) : (
+                          <button
+                            key={`rf-${target.fileId}`}
+                            type="button"
+                            onClick={() => {
+                              const found = currentFiles.find(
+                                (f) => f.id === target.fileId
+                              );
+                              if (found) onSelectMatch(found);
+                            }}
+                            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg border border-blue-200/80 bg-blue-50/70 px-2 py-0.5 text-[11px] font-medium text-blue-800 transition-colors hover:bg-blue-100/70"
+                          >
+                            <Paperclip className="h-3 w-3 shrink-0 text-blue-600" />
+                            <span className="truncate">{target.fileName}</span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+                  <div className="flex max-w-[92%] items-center justify-end gap-1.5">
+                    {userText.trim() && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          addReplyTarget({
+                            kind: "message",
+                            messageId: message.id,
+                            role: "user",
+                            excerpt: userText.trim().slice(0, 120),
+                          })
+                        }
+                        title="Trả lời tin nhắn này"
+                        aria-label="Trả lời tin nhắn này"
+                        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#A1A1AA] opacity-100 transition-all hover:bg-zinc-100 hover:text-[#18181B] sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100"
+                      >
+                        <CornerUpLeft className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <div className="rounded-2xl rounded-br-md bg-[#18181B] px-3.5 py-2 text-[13px] leading-relaxed text-white">
+                      {userText}
+                    </div>
                   </div>
                 </div>
               );
@@ -783,8 +923,18 @@ export function AiAssistantPanel({
                   ? []
                   : allCandidateFiles;
 
+            const isAssistantHighlighted = highlightedMsgId === message.id;
+
             return (
-              <div key={message.id} className="space-y-2">
+              <div
+                key={message.id}
+                ref={(el) => {
+                  messageNodeRefs.current[message.id] = el;
+                }}
+                className={`space-y-2 rounded-xl transition-colors duration-300 ${
+                  isAssistantHighlighted ? "bg-indigo-50/70 p-1" : ""
+                }`}
+              >
                 {assistantParts.map((part, idx) => {
                   if (part.type === "reasoning" && part.text.trim()) {
                     const isThinkingNow = part.state === "streaming";
@@ -840,7 +990,7 @@ export function AiAssistantPanel({
                     return (
                       <div
                         key={idx}
-                        className="rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5"
+                        className="group relative rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3.5 py-2.5"
                       >
                         <FormattedAiText text={part.text} />
                         {isTextStreaming && (
@@ -848,6 +998,26 @@ export function AiAssistantPanel({
                             aria-hidden="true"
                             className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-indigo-500 align-middle"
                           />
+                        )}
+                        {!isTextStreaming && (
+                          <div className="mt-1.5 flex justify-end border-t border-[#ECEBE7] pt-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                addReplyTarget({
+                                  kind: "message",
+                                  messageId: message.id,
+                                  role: "assistant",
+                                  excerpt: part.text.trim().slice(0, 140),
+                                })
+                              }
+                              aria-label="Trả lời tin nhắn AI này"
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[#71717A] transition-colors hover:bg-zinc-200/60 hover:text-[#18181B]"
+                            >
+                              <CornerUpLeft className="h-3 w-3" />
+                              <span>Trả lời</span>
+                            </button>
+                          </div>
                         )}
                       </div>
                     );
@@ -945,21 +1115,52 @@ export function AiAssistantPanel({
                                   {String(toolInput.limit ?? 10)}
                                 </div>
                               )}
-                              {matchedFiles.map((item) => (
-                                <button
-                                  key={item.id}
-                                  type="button"
-                                  onClick={() => onSelectMatch(item)}
-                                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-[#FAF9F7]"
-                                >
-                                  <span className="truncate font-medium text-[#18181B]">
-                                    {item.name}
-                                  </span>
-                                  <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[#71717A]">
-                                    {item.isFolder ? "Thư mục" : formatBytes(item.size)}
-                                  </span>
-                                </button>
-                              ))}
+                              {matchedFiles.map((item) => {
+                                const pinned = isFileInReply(item.id);
+                                return (
+                                  <div
+                                    key={item.id}
+                                    className="flex items-center gap-1 rounded-lg hover:bg-[#FAF9F7]"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectMatch(item)}
+                                      className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 px-2 py-1.5 text-left text-[12px]"
+                                    >
+                                      <span className="truncate font-medium text-[#18181B]">
+                                        {item.name}
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[#71717A]">
+                                        {item.isFolder ? "Thư mục" : formatBytes(item.size)}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        addReplyTarget({
+                                          kind: "file",
+                                          fileId: item.id,
+                                          fileName: item.name,
+                                          mimeType: item.mimeType,
+                                          isFolder: item.isFolder,
+                                          size: item.size,
+                                          cachedExcerpt: item.cachedExcerpt,
+                                        });
+                                      }}
+                                      title={`Trả lời / hỏi trực tiếp về ${item.name}`}
+                                      aria-label={`Trả lời tệp ${item.name}`}
+                                      className={`mr-1 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors ${
+                                        pinned
+                                          ? "bg-blue-100 text-blue-700"
+                                          : "text-[#71717A] hover:bg-zinc-200/70 hover:text-[#18181B]"
+                                      }`}
+                                    >
+                                      <CornerUpLeft className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -997,44 +1198,79 @@ export function AiAssistantPanel({
                     <div className="px-1 text-[11px] font-medium text-[#52525B]">
                       Tệp phù hợp ({finalVerifiedFiles.length})
                     </div>
-                    {finalVerifiedFiles.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => onSelectMatch(item)}
-                        className="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-[#F2F1ED] bg-[#FAF9F7] p-2 text-left transition-[border-color,background-color] duration-150 hover:border-blue-300 hover:bg-blue-50/40"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <FileIcon item={item} size="sm" />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
-                                {item.name}
-                              </span>
-                              {typeof item.similarity === "number" &&
-                                item.similarity > 0 && (
-                                  <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-indigo-700">
-                                    {item.similarity}%
+                    {finalVerifiedFiles.map((item) => {
+                      const pinned = isFileInReply(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`group flex w-full items-center gap-1.5 rounded-lg border p-2 transition-[border-color,background-color] duration-150 ${
+                            pinned
+                              ? "border-blue-300 bg-blue-50/50"
+                              : "border-[#F2F1ED] bg-[#FAF9F7] hover:border-blue-300 hover:bg-blue-50/40"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelectMatch(item)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2.5 text-left"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <FileIcon item={item} size="sm" />
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
+                                    {item.name}
                                   </span>
+                                  {typeof item.similarity === "number" &&
+                                    item.similarity > 0 && (
+                                      <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-indigo-700">
+                                        {item.similarity}%
+                                      </span>
+                                    )}
+                                </div>
+                                {item.cachedExcerpt && (
+                                  <p className="mt-0.5 truncate text-[11px] text-[#71717A]">
+                                    {item.cachedExcerpt}
+                                  </p>
                                 )}
+                              </div>
                             </div>
-                            {item.cachedExcerpt && (
-                              <p className="mt-0.5 truncate text-[11px] text-[#71717A]">
-                                {item.cachedExcerpt}
-                              </p>
-                            )}
-                          </div>
+                            <div className="shrink-0 text-right">
+                              <div className="font-mono text-[10.5px] tabular-nums text-[#71717A]">
+                                {item.isFolder ? "Thư mục" : formatBytes(item.size)}
+                              </div>
+                              <div className="text-[10px] text-[#A1A1AA]">
+                                {formatRelativeDate(item.modifiedTime)}
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              addReplyTarget({
+                                kind: "file",
+                                fileId: item.id,
+                                fileName: item.name,
+                                mimeType: item.mimeType,
+                                isFolder: item.isFolder,
+                                size: item.size,
+                                cachedExcerpt: item.cachedExcerpt,
+                              });
+                            }}
+                            title={`Trả lời / hỏi trực tiếp về ${item.name}`}
+                            aria-label={`Trả lời tệp ${item.name}`}
+                            className={`flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors ${
+                              pinned
+                                ? "border-blue-300 bg-blue-100 text-blue-700"
+                                : "border-transparent text-[#71717A] hover:border-blue-200 hover:bg-white hover:text-blue-700"
+                            }`}
+                          >
+                            <CornerUpLeft className="h-3.5 w-3.5" />
+                          </button>
                         </div>
-                        <div className="shrink-0 text-right">
-                          <div className="font-mono text-[10.5px] tabular-nums text-[#71717A]">
-                            {item.isFolder ? "Thư mục" : formatBytes(item.size)}
-                          </div>
-                          <div className="text-[10px] text-[#A1A1AA]">
-                            {formatRelativeDate(item.modifiedTime)}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1088,7 +1324,7 @@ export function AiAssistantPanel({
         <div ref={scrollEndRef} />
       </div>
 
-      {/* Bottom Composer with Stop / Send (16px on mobile prevents iOS Safari auto-zoom) */}
+      {/* Bottom Composer with Reply Context Preview + Stop / Send */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1096,13 +1332,101 @@ export function AiAssistantPanel({
         }}
         className="border-t border-[#E7E6E2] bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5"
       >
+        {replyTargets.length > 0 && (
+          <div
+            aria-label="Đang trả lời"
+            className="mb-2 space-y-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 px-2.5 py-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-indigo-900">
+              <span className="flex items-center gap-1">
+                <CornerUpLeft className="h-3 w-3 text-indigo-600" />
+                <span>
+                  Đang trả lời ({replyTargets.length})
+                </span>
+              </span>
+              {replyTargets.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setReplyTargets([])}
+                  className="cursor-pointer text-[10.5px] text-indigo-700 hover:underline"
+                >
+                  Xóa tất cả
+                </button>
+              )}
+            </div>
+            <div className="space-y-1">
+              {replyTargets.map((target) =>
+                target.kind === "message" ? (
+                  <div
+                    key={`composer-m-${target.messageId}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-indigo-200/60 bg-white px-2 py-1 text-[11.5px]"
+                  >
+                    <div className="min-w-0 flex-1 border-l-2 border-indigo-500 pl-2">
+                      <div className="text-[10.5px] font-semibold text-indigo-700">
+                        {target.role === "assistant"
+                          ? "Tin nhắn của AI"
+                          : "Tin nhắn của bạn"}
+                      </div>
+                      <p className="truncate text-[#52525B]">{target.excerpt}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeReplyTarget(target)}
+                      aria-label="Bỏ trả lời tin nhắn"
+                      className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    key={`composer-f-${target.fileId}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-blue-200/70 bg-white px-2 py-1 text-[11.5px]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <Paperclip className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold text-[#18181B]">
+                          {target.fileName}
+                        </div>
+                        {target.cachedExcerpt && (
+                          <p className="truncate text-[10.5px] text-[#71717A]">
+                            {target.cachedExcerpt}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeReplyTarget(target)}
+                      aria-label={`Bỏ trả lời tệp ${target.fileName}`}
+                      className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+          </div>
+        )}
         <div className="flex items-center gap-2 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] px-3 py-2 focus-within:border-[#2563EB] focus-within:bg-white focus-within:ring-2 focus-within:ring-blue-500/15">
           <input
             ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Hỏi AI tìm tệp, đọc nội dung hoặc thống kê..."
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && replyTargets.length > 0) {
+                e.preventDefault();
+                setReplyTargets([]);
+              }
+            }}
+            placeholder={
+              replyTargets.length > 0
+                ? "Nhập câu hỏi trả lời cho ngữ cảnh đã chọn..."
+                : "Hỏi AI tìm tệp, đọc nội dung hoặc thống kê..."
+            }
             className="w-full bg-transparent text-[16px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none sm:text-[13px]"
           />
           {isStreaming ? (

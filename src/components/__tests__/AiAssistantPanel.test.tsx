@@ -267,4 +267,120 @@ describe("AiAssistantPanel (Streaming Tool-Calling Agent)", () => {
     expect(onClearHistory).toHaveBeenCalledTimes(1);
     expect(setMessagesMock).toHaveBeenCalledWith([]);
   });
+
+  it("supports flexible reply to both messages and files in conversation and sends replyContext", async () => {
+    const user = userEvent.setup();
+    const onSelectMatch = vi.fn();
+
+    mockChatState.messages = [
+      {
+        id: "m-10",
+        role: "user",
+        parts: [{ type: "text", text: "tìm file react" }],
+      },
+      {
+        id: "m-11",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-search_drive_files",
+            toolCallId: "tc-11",
+            state: "output-available",
+            input: { query: "react" },
+            output: {
+              totalScanned: 240,
+              usedPgVector: true,
+              count: 1,
+              files: [{ ...googleDriveFiles[0], similarity: 94 }],
+            },
+          },
+          {
+            type: "text",
+            text: "Tìm thấy dự án React: music-player-react.rar.",
+          },
+        ],
+      },
+    ];
+
+    render(
+      <AiAssistantPanel
+        open
+        onClose={vi.fn()}
+        onSelectMatch={onSelectMatch}
+        onOpenAiSettings={vi.fn()}
+        aiConfig={configuredAi}
+        currentFiles={googleDriveFiles}
+        mode="google"
+      />
+    );
+
+    // Click reply on the assistant message
+    await user.click(
+      screen.getByRole("button", { name: /Trả lời tin nhắn AI này/i })
+    );
+    expect(screen.getByText(/Đang trả lời \(1\)/i)).toBeInTheDocument();
+
+    // Also click reply on the file card without triggering preview
+    await user.click(
+      screen.getByRole("button", {
+        name: /Trả lời tệp music-player-react\.rar/i,
+      })
+    );
+    expect(onSelectMatch).not.toHaveBeenCalled();
+    expect(screen.getByText(/Đang trả lời \(2\)/i)).toBeInTheDocument();
+
+    const input = screen.getByPlaceholderText(
+      /Nhập câu hỏi trả lời cho ngữ cảnh đã chọn/i
+    );
+    await user.type(input, "giải thích chi tiết file này{enter}");
+
+    expect(sendMessageMock).toHaveBeenCalledWith(
+      {
+        text: "giải thích chi tiết file này",
+        metadata: {
+          replyTargets: [
+            {
+              kind: "message",
+              messageId: "m-11",
+              role: "assistant",
+              excerpt: "Tìm thấy dự án React: music-player-react.rar.",
+            },
+            {
+              kind: "file",
+              fileId: "g-1",
+              fileName: "music-player-react.rar",
+              mimeType: "application/x-rar-compressed",
+              isFolder: false,
+              size: 98_000_000,
+              cachedExcerpt: undefined,
+            },
+          ],
+        },
+      },
+      {
+        body: {
+          replyContext: [
+            {
+              kind: "message",
+              messageId: "m-11",
+              role: "assistant",
+              excerpt: "Tìm thấy dự án React: music-player-react.rar.",
+            },
+            {
+              kind: "file",
+              fileId: "g-1",
+              fileName: "music-player-react.rar",
+              mimeType: "application/x-rar-compressed",
+              isFolder: false,
+              size: 98_000_000,
+              cachedExcerpt: undefined,
+            },
+          ],
+        },
+      }
+    );
+
+    // Reply composer clears after sending
+    expect(screen.queryByText(/Đang trả lời/i)).not.toBeInTheDocument();
+  });
 });

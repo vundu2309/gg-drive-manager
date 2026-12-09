@@ -119,3 +119,20 @@ export interface PhotoPickerSession {
   mediaItemsSet: boolean;
   pollIntervalMs: number;
 }
+
+export type ChatReplyTarget =
+  | {
+      kind: "message";
+      messageId: string;
+      role: "user" | "assistant";
+      excerpt: string;
+    }
+  | {
+      kind: "file";
+      fileId: string;
+      fileName: string;
+      mimeType: string;
+      isFolder?: boolean;
+      size?: number;
+      cachedExcerpt?: string;
+    };
