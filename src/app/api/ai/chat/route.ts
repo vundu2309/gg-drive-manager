@@ -225,42 +225,72 @@ export async function POST(request: NextRequest) {
         try {
           const allFiles = await getDriveFiles(false);
           const lowerQ = userQuery.toLowerCase();
-          // Check if user explicitly named a file (e.g., Uo9ALT-l.mp4)
+          // Check if user explicitly named a file in this turn (e.g., Uo9ALT-l.mp4)
           const mentionedFile = allFiles.find(
             (f) => !f.isFolder && f.name.length >= 4 && lowerQ.includes(f.name.toLowerCase())
           );
 
-          if (mentionedFile) {
-            // Check if user wants to UPDATE/CORRECT this file's stored description
-            const updateMatch = userQuery.match(
-              /(?:sửa|chỉnh sửa|cập nhật|đổi|đặt lại|ghi nhận lại)\s+(?:mô tả|nội dung)[^:]*?(?:thành|là|:)\s*(.+)$/i
+          // Check if user wants to UPDATE/CORRECT a file's stored description
+          // Supports both explicit ("sửa mô tả <file> thành ...") and natural follow-ups ("sai rồi, đó là con mèo")
+          const explicitUpdateMatch = userQuery.match(
+            /(?:sửa|chỉnh sửa|cập nhật|đổi|đặt lại|ghi nhận lại)\s+(?:mô tả|nội dung)[^:]*?(?:thành|là|:)\s*(.+)$/i
+          );
+          const naturalCorrectionMatch = !explicitUpdateMatch
+            ? userQuery.match(
+                /(?:sai rồi|nhầm rồi|không đúng|ko đúng|không phải[^,.:]*|ko phải[^,.:]*)[,.:;\s-]*(?:(?:đây|đó|nó|ảnh này|ảnh đó|video này|video đó|tệp này|tệp đó|thực ra|thực tế)\s+)?(?:là\s+)?(.+)$/i
+              )
+            : null;
+          const correctionDesc = (
+            explicitUpdateMatch?.[1] || naturalCorrectionMatch?.[1] || ""
+          )
+            .trim()
+            .replace(/^["'“”]+|["'“”]+$/g, "");
+
+          // If user gave a natural correction without repeating the filename, resolve target file from recent chat turns
+          let targetFileForAction = mentionedFile;
+          if (!targetFileForAction && correctionDesc) {
+            const recentText = uiMessages
+              .slice(-6, -1)
+              .reverse()
+              .map((m) =>
+                (m.parts || [])
+                  .filter((p): p is { type: "text"; text: string } => p.type === "text")
+                  .map((p) => p.text)
+                  .join(" ")
+              )
+              .join("\n")
+              .toLowerCase();
+            targetFileForAction = allFiles.find(
+              (f) => !f.isFolder && f.name.length >= 4 && recentText.includes(f.name.toLowerCase())
             );
-            if (updateMatch && updateMatch[1]?.trim()) {
-              const newDesc = updateMatch[1].trim().replace(/^["'“”]+|["'“”]+$/g, "");
+          }
+
+          if (targetFileForAction) {
+            if (correctionDesc) {
               const updated = await updateFileDescriptionForAgent({
-                file: mentionedFile,
+                file: targetFileForAction,
                 userEmail,
-                description: newDesc,
+                description: correctionDesc,
               });
               lastTotalScanned = allFiles.length;
               lastToolMatches = [
                 {
-                  ...mentionedFile,
+                  ...targetFileForAction,
                   relevanceScore: 100,
-                  matchReason: newDesc.slice(0, 120),
+                  matchReason: correctionDesc.slice(0, 120),
                 },
               ];
               preFetchedContextBlock = updated.ok
-                ? `\n\n[Đã cập nhật thành công mô tả & vector tìm kiếm cho tệp "${mentionedFile.name}" thành: "${newDesc}". Hãy xác nhận ngắn gọn cho người dùng.]`
-                : `\n\n[Không thể cập nhật mô tả cho tệp "${mentionedFile.name}": ${updated.error}]`;
+                ? `\n\n[Đã cập nhật & lưu vĩnh viễn vào Supabase mô tả mới cho tệp "${targetFileForAction.name}" thành: "${correctionDesc}". Hãy xác nhận ngắn gọn cho người dùng rằng đã sửa và lưu lại.]`
+                : `\n\n[Không thể cập nhật mô tả cho tệp "${targetFileForAction.name}": ${updated.error}]`;
             } else {
               const wantsDetailed =
-                /chi tiết|kỹ hơn|rõ hơn|cụ thể hơn|phân tích sâu|detail/i.test(
+                /chi tiết|kỹ hơn|rõ hơn|cụ thể hơn|phân tích sâu|quét lại|xem lại|detail/i.test(
                   userQuery
                 );
               hadInspectTool = true;
               const inspected = await inspectSingleFileForAgent({
-                file: mentionedFile,
+                file: targetFileForAction,
                 userEmail,
                 question: userQuery,
                 detailed: wantsDetailed,
@@ -273,12 +303,12 @@ export async function POST(request: NextRequest) {
               lastTotalScanned = allFiles.length;
               lastToolMatches = [
                 {
-                  ...mentionedFile,
+                  ...targetFileForAction,
                   relevanceScore: 98,
                   matchReason: inspected.content.slice(0, 120),
                 },
               ];
-              preFetchedContextBlock = `\n\n[Dữ liệu tệp đã kiểm tra trực tiếp cho câu hỏi này]\n- Tên tệp: ${mentionedFile.name} (${mentionedFile.mimeType}, ${(mentionedFile.size / (1024 * 1024)).toFixed(2)} MB)\n- Nội dung phân tích (${inspected.source}): ${inspected.content}`;
+              preFetchedContextBlock = `\n\n[Dữ liệu tệp đã kiểm tra trực tiếp cho câu hỏi này]\n- Tên tệp: ${targetFileForAction.name} (${targetFileForAction.mimeType}, ${(targetFileForAction.size / (1024 * 1024)).toFixed(2)} MB)\n- Nội dung phân tích (${inspected.source}): ${inspected.content}`;
             }
           } else {
             // For short follow-ups ("có ảnh nào gần giống không?"), merge with previous user turn for better search recall

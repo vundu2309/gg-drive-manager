@@ -1321,7 +1321,22 @@ export async function inspectSingleFileForAgent(params: {
     return { content: text.slice(0, 12000), source: "text-content" };
   }
 
-  // 2. Try multimodal media (image, video <= 15MB, video thumbnail, PDF <= 10MB)
+  // 2. Reuse existing rich caption from Supabase unless user explicitly asked for a fresh/detailed re-analysis
+  // (prevents overwriting user-corrected descriptions and avoids redundant slow Vision calls)
+  if (!detailed && userEmail && supabaseStore.isConfigured()) {
+    const existingExcerpts = await supabaseStore.getExistingExcerptsMap(userEmail);
+    const saved = existingExcerpts.get(file.id);
+    if (saved) {
+      return {
+        content: question
+          ? `Mô tả đã lưu của tệp "${file.name}": ${saved}`
+          : saved,
+        source: "saved-description",
+      };
+    }
+  }
+
+  // 3. Try multimodal media (image, video <= 15MB, video thumbnail, PDF <= 10MB)
   const media = await mediaLoader(file);
   if (media) {
     const caption = await captionMediaWithAi(file, media, cfg, {

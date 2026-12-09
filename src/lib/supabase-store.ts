@@ -232,19 +232,21 @@ export const supabaseStore = {
 
     const { data, error } = await db
       .from("drive_file_embeddings")
-      .select("file_id, content_excerpt")
+      .select("file_id, content_excerpt, updated_at")
       .eq("user_email", normalizeEmail(email))
       .not("content_excerpt", "is", null)
       .neq("content_excerpt", "")
-      .not("content_excerpt", "like", "[Voyage Multimodal%");
+      .not("content_excerpt", "like", "[Voyage Multimodal%")
+      .order("updated_at", { ascending: false });
 
     if (error || !data) return map;
     for (const row of data) {
       const text = String(row.content_excerpt || "").trim();
       if (!text) continue;
-      const existing = map.get(String(row.file_id));
-      if (!existing || text.length > existing.length) {
-        map.set(String(row.file_id), text);
+      const key = String(row.file_id);
+      // Most recently updated excerpt wins (so user corrections always take priority)
+      if (!map.has(key)) {
+        map.set(key, text);
       }
     }
     return map;
