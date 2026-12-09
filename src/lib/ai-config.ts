@@ -178,7 +178,7 @@ export async function getResolvedAiConfig(
   const voyageRerankModel = (
     stored?.voyageRerankModel ||
     process.env.VOYAGE_RERANK_MODEL ||
-    "rerank-2.5-lite"
+    "rerank-3-lite"
   ).trim();
   const useVoyageRerank =
     stored?.useVoyageRerank !== undefined ? Boolean(stored.useVoyageRerank) : true;

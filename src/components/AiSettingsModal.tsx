@@ -99,7 +99,7 @@ function AiSettingsModalInner({
     config?.voyageEmbedModel || "voyage-multimodal-3.5"
   );
   const [voyageRerankModel, setVoyageRerankModel] = useState(
-    config?.voyageRerankModel || "rerank-2.5-lite"
+    config?.voyageRerankModel || "rerank-3-lite"
   );
   const [useVoyageRerank, setUseVoyageRerank] = useState(
     config?.useVoyageRerank ?? true
@@ -576,8 +576,10 @@ function AiSettingsModalInner({
                   disabled={!useVoyageRerank}
                   className="w-full rounded-xl border border-[#E7E6E2] bg-white px-3 py-2 text-[12.5px] text-[#18181B] focus:border-[#2563EB] focus:outline-none disabled:opacity-50"
                 >
-                  <option value="rerank-2.5-lite">rerank-2.5-lite (Nhanh)</option>
-                  <option value="rerank-2.5">rerank-2.5 (Độ chính xác cao)</option>
+                  <option value="rerank-3-lite">rerank-3-lite (Mới nhất · Nhanh)</option>
+                  <option value="rerank-3">rerank-3 (Mới nhất · Chính xác nhất)</option>
+                  <option value="rerank-2.5-lite">rerank-2.5-lite (Cũ · Nhanh)</option>
+                  <option value="rerank-2.5">rerank-2.5 (Cũ · Độ chính xác cao)</option>
                   <option value="rerank-3-lite">rerank-3-lite</option>
                   <option value="rerank-3">rerank-3</option>
                 </select>
