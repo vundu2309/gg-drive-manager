@@ -214,7 +214,7 @@ export async function aiSyncWorkflow(userEmail: string) {
 
   // Stage 1: Metadata vector indexing
   let metaRetries = 0;
-  for (let round = 0; round < 30; round++) {
+  for (let round = 0; round < 120; round++) {
     const res = await stepSyncMetadataBatch(userEmail);
     if (res.cancelled) {
       await stepFinalizeSyncJob(userEmail, "cancelled", "Đã dừng đồng bộ theo yêu cầu.");
@@ -249,7 +249,7 @@ export async function aiSyncWorkflow(userEmail: string) {
   let lastTotalMedia = 0;
   let lastDoneMedia = 0;
 
-  for (let round = 0; round < 600; round++) {
+  for (let round = 0; round < 2500; round++) {
     const res = await stepAnalyzeMediaBatch(userEmail, skipFileIds);
     if (res.cancelled) {
       await stepFinalizeSyncJob(userEmail, "cancelled", "Đã dừng đồng bộ theo yêu cầu.");

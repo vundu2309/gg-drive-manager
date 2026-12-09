@@ -663,15 +663,15 @@ async function captionMediaWithAi(
         ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT bằng tiếng Việt: chủ thể chính, biểu cảm/tư thế, đồ vật xung quanh, bối cảnh, màu sắc và chữ xuất hiện (nếu có)."
         : "Hãy quan sát thật kỹ hình ảnh này và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng chính, ngoại hình, biểu cảm/hành động, (2) Các chi tiết nhỏ nổi bật xung quanh, (3) Bối cảnh, màu sắc, ánh sáng, (4) Toàn bộ chữ/caption xuất hiện trong ảnh (nếu có)."
     : media.kind === "video"
-      ? "Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả ngắn gọn trong 2-3 câu bằng tiếng Việt: đối tượng chính, hành động, bối cảnh, màu sắc và nội dung nổi bật để phục vụ tìm kiếm sau này."
+      ? "Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (số lượng, ngoại hình, trang phục, biểu cảm, tư thế), (2) Hành động/diễn biến cụ thể, (3) Bối cảnh, đồ vật, màu sắc, phong cách (thật/3D/hoạt hình), (4) Chữ hoặc âm thanh nổi bật (nếu có)."
       : media.kind === "video-thumbnail"
-        ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả ngắn gọn trong 2 câu bằng tiếng Việt bối cảnh, đối tượng và nội dung hiển thị để phục vụ tìm kiếm."
-        : "Hãy mô tả ngắn gọn hình ảnh này trong 2-3 câu bằng tiếng Việt: đối tượng chính, bối cảnh, chữ xuất hiện trong ảnh (nếu có) và chủ đề để phục vụ tìm kiếm.";
+        ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (số lượng, ngoại hình, trang phục/đặc điểm, biểu cảm, tư thế), (2) Hành động cụ thể đang diễn ra trong khung hình, (3) Bối cảnh, đồ vật xung quanh, màu sắc, ánh sáng, phong cách (ảnh thật/3D/hoạt hình), (4) Toàn bộ chữ/logo xuất hiện (nếu có)."
+        : "Hãy quan sát kỹ hình ảnh này và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (ngoại hình, trang phục, biểu cảm, tư thế), (2) Hành động hoặc nội dung chính, (3) Bối cảnh, đồ vật xung quanh, màu sắc, phong cách (ảnh thật/3D/hoạt hình/meme), (4) Toàn bộ chữ/caption xuất hiện trong ảnh (nếu có).";
 
   const fullPrompt = options?.question
     ? `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`
     : `Tên tệp: "${item.name}". ${kindPrompt}`;
-  const maxTokens = isDetailed ? 700 : 256;
+  const maxTokens = isDetailed ? 750 : 450;
 
   try {
     if (cfg.provider === "gemini") {
