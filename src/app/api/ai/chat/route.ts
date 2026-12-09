@@ -679,9 +679,45 @@ export async function POST(request: NextRequest) {
           }
         : undefined;
 
+    // For small local Ollama models (7B), trim long chat history and place retrieved Drive data
+    // directly adjacent to the latest user message so the model doesn't copy-paste old turns across files!
+    const effectiveModelMessages = (() => {
+      if (supportsToolCalling) return modelMessages;
+      const trimmedHistory =
+        preFetchedContextBlock && modelMessages.length > 4
+          ? modelMessages.slice(-4)
+          : modelMessages;
+      if (!preFetchedContextBlock && !replyPromptBlock) return trimmedHistory;
+
+      const updated = [...trimmedHistory];
+      for (let i = updated.length - 1; i >= 0; i--) {
+        const msg = updated[i];
+        if (msg.role === "user") {
+          const contextPrefix = `${replyPromptBlock}${preFetchedContextBlock}\n\n[LƯU Ý BẮT BUỘC: Mỗi tệp ở trên có mô tả riêng biệt. CHỈ tóm tắt ĐÚNG mô tả riêng của từng tệp — TUYỆT ĐỐI KHÔNG sao chép hay lặp lại cùng một đoạn mô tả cho nhiều tệp khác nhau!]\n\nCâu hỏi của người dùng:\n`;
+          if (typeof msg.content === "string") {
+            updated[i] = { ...msg, content: `${contextPrefix}${msg.content}` };
+          } else if (Array.isArray(msg.content)) {
+            updated[i] = {
+              ...msg,
+              content: [{ type: "text", text: contextPrefix }, ...msg.content],
+            };
+          }
+          break;
+        }
+      }
+      return updated;
+    })();
+
     const result = streamText({
       model,
       providerOptions,
+      ...(cfg.provider === "ollama"
+        ? {
+            temperature: 0.2,
+            presencePenalty: 0.45,
+            frequencyPenalty: 0.35,
+          }
+        : {}),
       experimental_transform: smoothStream({
         delayInMs: 12,
         chunking: "word",
@@ -706,11 +742,11 @@ Hãy trò chuyện tự nhiên, lịch sự và đầy đủ câu cú bằng ti�
 Quy tắc bắt buộc khi trả lời về tệp:
 - CHỈ liệt kê tệp nào có tên hoặc mô tả THỰC SỰ KHỚP ĐÚNG chủ đề người dùng hỏi. Nếu các tệp ứng viên KHÔNG đúng chủ đề (ví dụ hỏi con cừu nhưng ứng viên chỉ quay bể cá), HÃY TRẢ LỜI RÕ LÀ KHÔNG TÌM THẤY — TUYỆT ĐỐI KHÔNG đưa tệp sai chủ đề!
 - Khi có tệp khớp, hãy viết một câu trả lời ngắn gọn, tự nhiên (có kèm tên tệp chính xác, ví dụ \`s-l1200.png\`, và tóm tắt ngắn nội dung của tệp đó) để người dùng dễ hiểu và giao diện tự hiển thị thẻ mở tệp bên dưới.
-- TUYỆT ĐỐI KHÔNG tự bịa nội dung hoặc sao chép mô tả của tệp này gán sang tệp khác. Nếu tệp ghi \`Chưa có mô tả nội dung\`, hãy nói rõ là tệp đó chưa được phân tích mô tả (không dùng mô tả của tệp khác trong hội thoại hay danh sách).
+- TUYỆT ĐỐI KHÔNG tự bịa nội dung hoặc sao chép mô tả của tệp này gán sang tệp khác. KHÔNG BAO GIỜ lặp lại cùng một đoạn mô tả cho nhiều tệp khác nhau. Nếu tệp ghi \`Chưa có mô tả nội dung\`, hãy nói rõ là tệp đó chưa được phân tích mô tả.
 - TUYỆT ĐỐI KHÔNG hướng dẫn người dùng ra Google Images, Google Search hay bất kỳ trang web bên ngoài nào — bạn CHỈ tìm kiếm và trả lời dựa trên dữ liệu tệp trong kho Google Drive của người dùng.
 - KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.
-- QUY TẮC NGÔN NGỮ BẮT BUỘC: Viết 100% bằng tiếng Việt tự nhiên; TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / chữ Hán (ví dụ: 裸体, 西装...) vào câu trả lời (nếu mô tả nguồn có lẫn chữ Trung, hãy tự dịch sang tiếng Việt chuẩn).${replyPromptBlock}${preFetchedContextBlock}`,
-      messages: modelMessages,
+- QUY TẮC NGÔN NGỮ BẮT BUỘC: Viết 100% bằng tiếng Việt tự nhiên; TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / chữ Hán (ví dụ: 裸体, 西装...) vào câu trả lời (nếu mô tả nguồn có lẫn chữ Trung, hãy tự dịch sang tiếng Việt chuẩn).`,
+      messages: effectiveModelMessages,
       ...(supportsToolCalling
         ? {
             stopWhen: isStepCount(6),
