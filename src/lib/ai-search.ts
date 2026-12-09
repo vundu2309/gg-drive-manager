@@ -1145,14 +1145,16 @@ async function captionMediaWithAi(
       cfg.ollamaModel &&
       media.mimeType.startsWith("image/")
     ) {
-      const candidateUrls = [cfg.ollamaBaseUrl];
+      const candidateUrls: string[] = [];
       if (
         process.env.NODE_ENV !== "production" &&
         !cfg.ollamaBaseUrl.includes("127.0.0.1") &&
         !cfg.ollamaBaseUrl.includes("localhost")
       ) {
+        // In local dev, prefer direct loopback before ngrok to avoid tunnel latency/timeouts
         candidateUrls.push("http://127.0.0.1:11434");
       }
+      candidateUrls.push(cfg.ollamaBaseUrl);
 
       for (const baseUrl of candidateUrls) {
         try {
@@ -1165,6 +1167,10 @@ async function captionMediaWithAi(
             body: JSON.stringify({
               model: cfg.ollamaModel,
               stream: false,
+              options: {
+                temperature: 0.2,
+                num_predict: maxTokens,
+              },
               messages: [
                 {
                   role: "user",
@@ -1173,7 +1179,7 @@ async function captionMediaWithAi(
                 },
               ],
             }),
-            signal: AbortSignal.timeout(35000),
+            signal: AbortSignal.timeout(90000),
           });
           if (!res.ok) continue;
           const data = (await res.json()) as {
