@@ -61,16 +61,23 @@ export interface StorageQuota {
   usageInDriveTrash: number;
 }
 
+export type UserRole = "admin" | "member";
+
 export interface UserProfile {
+  id?: string;
+  username?: string;
   name: string;
   email: string;
   picture?: string;
+  role: UserRole;
 }
 
 export interface DriveSessionInfo {
   mode: "google" | "demo";
   authenticated: boolean;
   oauthConfigured: boolean;
+  masterDriveConnected?: boolean;
+  masterDriveEmail?: string;
   ai: AiConfigPublic;
   user: UserProfile;
 }

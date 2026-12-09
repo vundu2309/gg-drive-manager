@@ -15,10 +15,12 @@ async function hasValidSession(request: NextRequest): Promise<boolean> {
   if (!token) return false;
   try {
     const { payload } = await jwtVerify(token, getSecretKey());
+    const hasUser = Boolean(payload.user && typeof payload.user === "object");
+    if (!hasUser) return false;
+    // Support both new multi-user session ({ userId }) and legacy Google session ({ accessToken })
     return (
-      typeof payload.accessToken === "string" &&
-      Boolean(payload.user) &&
-      typeof payload.user === "object"
+      (typeof payload.userId === "string" && payload.userId.length > 0) ||
+      (typeof payload.accessToken === "string" && payload.accessToken.length > 0)
     );
   } catch {
     return false;

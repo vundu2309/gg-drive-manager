@@ -1,19 +1,27 @@
 import { connection, NextRequest, NextResponse } from "next/server";
 import { getPublicAiConfig, saveAiConfigCookie } from "@/lib/ai-config";
-import { getStoredGoogleSession } from "@/lib/auth";
+import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function GET() {
   await connection();
-  const session = await getStoredGoogleSession();
-  const config = await getPublicAiConfig(session?.user?.email);
+  const ownerEmail = await getMasterDriveOwnerEmail();
+  const config = await getPublicAiConfig(ownerEmail || undefined);
   return NextResponse.json(config);
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
+    const admin = await requireAdmin();
+    if (!admin) {
+      return NextResponse.json(
+        { error: "Chỉ quản trị viên mới có quyền thay đổi Cài đặt AI." },
+        { status: 403 }
+      );
+    }
+
+    const ownerEmail = (await getMasterDriveOwnerEmail()) || admin.email;
+    const userEmail = ownerEmail;
     const body = (await request.json()) as {
       provider?: AiProviderId;
       geminiApiKey?: string;

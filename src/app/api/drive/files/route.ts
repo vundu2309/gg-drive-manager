@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import type { DriveView, SortDirection, SortField } from "@/types/drive";
 
@@ -30,6 +31,14 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const admin = await requireAdmin();
+    if (!admin) {
+      return NextResponse.json(
+        { error: "Chỉ quản trị viên mới có quyền tải tệp hoặc tạo thư mục." },
+        { status: 403 }
+      );
+    }
+
     const contentType = request.headers.get("content-type") || "";
 
     if (contentType.includes("multipart/form-data")) {

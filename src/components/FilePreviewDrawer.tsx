@@ -28,6 +28,7 @@ interface FilePreviewDrawerProps {
   item: DriveItem | null;
   mode: "google" | "demo";
   safeMode: boolean;
+  isAdmin?: boolean;
   canReturnToAi?: boolean;
   onReturnToAi?: () => void;
   onClose: () => void;
@@ -44,6 +45,7 @@ export function FilePreviewDrawer({
   item,
   mode,
   safeMode,
+  isAdmin = true,
   canReturnToAi,
   onReturnToAi,
   onClose,
@@ -222,7 +224,7 @@ export function FilePreviewDrawer({
                 Mở trên Drive
               </a>
             )}
-            {!item.trashed && (
+            {!item.trashed && isAdmin && (
               <>
                 <button
                   type="button"
@@ -262,7 +264,7 @@ export function FilePreviewDrawer({
                 </button>
               </>
             )}
-            {item.trashed && (
+            {item.trashed && isAdmin && (
               <>
                 <button
                   type="button"

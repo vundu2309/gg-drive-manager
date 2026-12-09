@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getStoredGoogleSession } from "@/lib/auth";
+import {
+  getMasterDriveOwnerEmail,
+  getSessionUser,
+  getUserHistoryKey,
+} from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -24,8 +28,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
+    const user = await getSessionUser();
+    const ownerEmail = await getMasterDriveOwnerEmail();
+    const userEmail = ownerEmail || user?.email;
+    const historyKey = user ? getUserHistoryKey(user) : undefined;
 
     const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(query);
     const files = await driveService.getSearchableFiles(includeTrash);
@@ -39,9 +45,9 @@ export async function POST(request: NextRequest) {
       mediaLoader: (item) => driveService.readMediaForAi(item),
     });
 
-    // Persist turn to Supabase per Google account
-    if (userEmail && supabaseStore.isConfigured()) {
-      await supabaseStore.appendAiHistory(userEmail, result);
+    // Persist turn to Supabase per logged-in user
+    if (historyKey && supabaseStore.isConfigured()) {
+      await supabaseStore.appendAiHistory(historyKey, result);
     }
 
     return NextResponse.json(result);

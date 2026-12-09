@@ -2,13 +2,15 @@ import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
 import { google } from "googleapis";
 import { getPublicAiConfig } from "@/lib/ai-config";
-import { supabaseStore } from "@/lib/supabase-store";
-import type { DriveSessionInfo, UserProfile } from "@/types/drive";
+import { supabaseStore, type AppUserRecord } from "@/lib/supabase-store";
+import type { DriveSessionInfo, UserProfile, UserRole } from "@/types/drive";
 
 const SESSION_COOKIE_NAME = "gdrive_manager_session";
 
 interface StoredSessionPayload {
-  accessToken: string;
+  userId?: string;
+  role?: UserRole;
+  accessToken?: string;
   refreshToken?: string;
   expiryDate?: number;
   user: UserProfile;
@@ -39,7 +41,32 @@ export function getOAuth2Client(origin?: string) {
   );
 }
 
-export async function setGoogleSession(payload: StoredSessionPayload) {
+export function appUserToProfile(u: AppUserRecord): UserProfile {
+  return {
+    id: u.id,
+    username: u.username || undefined,
+    name: u.displayName,
+    email: u.email || (u.username ? `${u.username}@driveflow.local` : ""),
+    picture: u.avatarUrl || undefined,
+    role: u.role,
+  };
+}
+
+export function getUserHistoryKey(user: UserProfile): string {
+  if (user.email && !user.email.endsWith("@driveflow.local")) {
+    return user.email.trim().toLowerCase();
+  }
+  if (user.id) return `user:${user.id}`;
+  if (user.username) return `username:${user.username.toLowerCase()}`;
+  return user.email || "guest";
+}
+
+export async function setUserSession(user: UserProfile) {
+  const payload: StoredSessionPayload = {
+    userId: user.id,
+    role: user.role,
+    user,
+  };
   const token = await new SignJWT(payload as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
@@ -56,77 +83,109 @@ export async function setGoogleSession(payload: StoredSessionPayload) {
   });
 }
 
+export async function setGoogleSession(payload: StoredSessionPayload) {
+  await setUserSession(payload.user);
+}
+
 export async function clearGoogleSession() {
   const cookieStore = await cookies();
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
-export async function getStoredGoogleSession(): Promise<StoredSessionPayload | null> {
+export async function getSessionUser(): Promise<UserProfile | null> {
   const cookieStore = await cookies();
   const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!raw) return null;
 
   try {
     const { payload } = await jwtVerify(raw, getSecretKey());
-    if (
-      typeof payload.accessToken === "string" &&
-      payload.user &&
-      typeof payload.user === "object"
-    ) {
-      return payload as unknown as StoredSessionPayload;
+    const userObj = payload.user as Partial<UserProfile> | undefined;
+    if (!userObj || typeof userObj !== "object") return null;
+
+    // 1. New multi-user session with userId
+    if (typeof payload.userId === "string" && payload.userId) {
+      if (supabaseStore.isConfigured()) {
+        const dbUser = await supabaseStore.getUserById(payload.userId);
+        if (!dbUser || !dbUser.isActive) return null;
+        return appUserToProfile(dbUser);
+      }
+      return {
+        id: payload.userId,
+        username: userObj.username,
+        name: userObj.name || "User",
+        email: userObj.email || "",
+        picture: userObj.picture,
+        role: payload.role === "admin" ? "admin" : "member",
+      };
     }
+
+    // 2. Backwards compatibility for legacy Google OAuth cookie
+    if (typeof payload.accessToken === "string" && userObj.email) {
+      if (supabaseStore.isConfigured()) {
+        const dbUser = await supabaseStore.getUserByUsernameOrEmail(userObj.email);
+        if (dbUser) {
+          if (!dbUser.isActive) return null;
+          return appUserToProfile(dbUser);
+        }
+      }
+      const ws = supabaseStore.isConfigured()
+        ? await supabaseStore.getWorkspaceConfig()
+        : null;
+      const isOwner =
+        Boolean(ws?.ownerEmail) &&
+        ws!.ownerEmail.toLowerCase() === userObj.email.toLowerCase();
+      return {
+        name: userObj.name || "Google User",
+        email: userObj.email,
+        picture: userObj.picture,
+        role: isOwner ? "admin" : "member",
+      };
+    }
+
     return null;
   } catch {
     return null;
   }
 }
 
-export async function getAuthenticatedOAuthClient() {
-  const session = await getStoredGoogleSession();
-  if (!session || !isGoogleOAuthConfigured()) return null;
+export async function requireAdmin(): Promise<UserProfile | null> {
+  const user = await getSessionUser();
+  if (!user || user.role !== "admin") return null;
+  return user;
+}
 
-  const oauth2Client = getOAuth2Client();
-  oauth2Client.setCredentials({
-    access_token: session.accessToken,
-    refresh_token: session.refreshToken,
-    expiry_date: session.expiryDate,
-  });
+export async function getStoredGoogleSession(): Promise<StoredSessionPayload | null> {
+  const user = await getSessionUser();
+  if (!user) return null;
+  return {
+    userId: user.id,
+    role: user.role,
+    accessToken: "master-workspace",
+    user,
+  };
+}
 
-  const isExpiringSoon =
-    typeof session.expiryDate === "number" &&
-    session.expiryDate < Date.now() + 60_000;
-
-  if (isExpiringSoon && session.refreshToken) {
-    try {
-      const { credentials } = await oauth2Client.refreshAccessToken();
-      if (credentials.access_token) {
-        await setGoogleSession({
-          accessToken: credentials.access_token,
-          refreshToken: credentials.refresh_token || session.refreshToken,
-          expiryDate: credentials.expiry_date || undefined,
-          user: session.user,
-        });
-        oauth2Client.setCredentials(credentials);
-      }
-    } catch {
-      return null;
-    }
+export async function getMasterDriveOwnerEmail(): Promise<string> {
+  if (supabaseStore.isConfigured()) {
+    const ws = await supabaseStore.getWorkspaceConfig();
+    if (ws?.ownerEmail) return ws.ownerEmail.trim().toLowerCase();
   }
-
-  return oauth2Client;
+  return (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
 }
 
 /**
- * Cookie-free OAuth client for background Vercel Workflows:
- * loads AES-256-GCM encrypted Google tokens from Supabase, refreshes automatically when expiring,
+ * Shared Master Google Drive OAuth client for the entire workspace.
+ * Loads AES-256-GCM encrypted tokens from workspace_config, refreshes automatically when expiring,
  * and persists refreshed tokens back to Supabase.
  */
-export async function getAuthenticatedOAuthClientForUser(userEmail: string) {
-  if (!userEmail || !isGoogleOAuthConfigured() || !supabaseStore.isConfigured()) {
+export async function getMasterDriveOAuthClient() {
+  if (!isGoogleOAuthConfigured() || !supabaseStore.isConfigured()) {
     return null;
   }
 
-  const stored = await supabaseStore.getGoogleTokens(userEmail);
+  const ws = await supabaseStore.getWorkspaceConfig();
+  const ownerEmail = ws?.ownerEmail || (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const stored = ws?.googleTokens || (ownerEmail ? await supabaseStore.getGoogleTokens(ownerEmail) : null);
   if (!stored?.accessToken) return null;
 
   const oauth2Client = getOAuth2Client();
@@ -144,7 +203,7 @@ export async function getAuthenticatedOAuthClientForUser(userEmail: string) {
     try {
       const { credentials } = await oauth2Client.refreshAccessToken();
       if (credentials.access_token) {
-        await supabaseStore.saveGoogleTokens(userEmail, {
+        await supabaseStore.saveWorkspaceDriveTokens(ownerEmail, {
           accessToken: credentials.access_token,
           refreshToken: credentials.refresh_token || stored.refreshToken,
           expiryDate: credentials.expiry_date || undefined,
@@ -152,7 +211,7 @@ export async function getAuthenticatedOAuthClientForUser(userEmail: string) {
         oauth2Client.setCredentials(credentials);
       }
     } catch (err) {
-      console.error("[auth] Failed to refresh background Google token:", err);
+      console.error("[auth] Failed to refresh Master Drive Google token:", err);
       return null;
     }
   }
@@ -160,18 +219,34 @@ export async function getAuthenticatedOAuthClientForUser(userEmail: string) {
   return oauth2Client;
 }
 
+export async function getAuthenticatedOAuthClient() {
+  return getMasterDriveOAuthClient();
+}
+
+export async function getAuthenticatedOAuthClientForUser(_userEmail: string) {
+  void _userEmail;
+  return getMasterDriveOAuthClient();
+}
+
 export async function getSessionInfo(): Promise<DriveSessionInfo> {
   const oauthConfigured = isGoogleOAuthConfigured();
-  const stored = oauthConfigured ? await getStoredGoogleSession() : null;
-  const ai = await getPublicAiConfig(stored?.user?.email);
+  const user = await getSessionUser();
+  const ws = supabaseStore.isConfigured()
+    ? await supabaseStore.getWorkspaceConfig()
+    : null;
+  const masterDriveConnected = Boolean(ws?.googleTokens?.accessToken);
+  const masterDriveEmail = ws?.ownerEmail || undefined;
+  const ai = await getPublicAiConfig(masterDriveEmail);
 
-  if (stored) {
+  if (user) {
     return {
-      mode: "google",
+      mode: masterDriveConnected ? "google" : "demo",
       authenticated: true,
       oauthConfigured,
+      masterDriveConnected,
+      masterDriveEmail,
       ai,
-      user: stored.user,
+      user,
     };
   }
 
@@ -179,10 +254,13 @@ export async function getSessionInfo(): Promise<DriveSessionInfo> {
     mode: "demo",
     authenticated: false,
     oauthConfigured,
+    masterDriveConnected,
+    masterDriveEmail,
     ai,
     user: {
       name: "Demo Workspace",
       email: "demo@driveflow.app",
+      role: "member",
     },
   };
 }

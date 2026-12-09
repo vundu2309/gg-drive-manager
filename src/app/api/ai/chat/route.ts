@@ -12,7 +12,11 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { z } from "zod";
 import { getResolvedAiConfig } from "@/lib/ai-config";
-import { getStoredGoogleSession } from "@/lib/auth";
+import {
+  getMasterDriveOwnerEmail,
+  getSessionUser,
+  getUserHistoryKey,
+} from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -137,8 +141,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
+    const sessionUser = await getSessionUser();
+    const isAdmin = sessionUser?.role === "admin";
+    const ownerEmail = await getMasterDriveOwnerEmail();
+    const userEmail = ownerEmail || sessionUser?.email;
+    const historyKey = sessionUser ? getUserHistoryKey(sessionUser) : undefined;
     const cfg = await getResolvedAiConfig(userEmail);
 
     const isConfigured =
@@ -281,22 +288,26 @@ export async function POST(request: NextRequest) {
 
           if (targetFileForAction) {
             if (correctionDesc) {
-              const updated = await updateFileDescriptionForAgent({
-                file: targetFileForAction,
-                userEmail,
-                description: correctionDesc,
-              });
-              lastTotalScanned = allFiles.length;
-              lastToolMatches = [
-                {
-                  ...targetFileForAction,
-                  relevanceScore: 100,
-                  matchReason: correctionDesc.slice(0, 120),
-                },
-              ];
-              preFetchedContextBlock = updated.ok
-                ? `\n\n[Đã cập nhật & lưu vĩnh viễn vào Supabase mô tả mới cho tệp "${targetFileForAction.name}" thành: "${correctionDesc}". Hãy xác nhận ngắn gọn cho người dùng rằng đã sửa và lưu lại.]`
-                : `\n\n[Không thể cập nhật mô tả cho tệp "${targetFileForAction.name}": ${updated.error}]`;
+              if (!isAdmin) {
+                preFetchedContextBlock = `\n\n[Chỉ quản trị viên mới có quyền chỉnh sửa mô tả tệp trong cơ sở dữ liệu. Hãy thông báo lịch sự cho người dùng.]`;
+              } else {
+                const updated = await updateFileDescriptionForAgent({
+                  file: targetFileForAction,
+                  userEmail,
+                  description: correctionDesc,
+                });
+                lastTotalScanned = allFiles.length;
+                lastToolMatches = [
+                  {
+                    ...targetFileForAction,
+                    relevanceScore: 100,
+                    matchReason: correctionDesc.slice(0, 120),
+                  },
+                ];
+                preFetchedContextBlock = updated.ok
+                  ? `\n\n[Đã cập nhật & lưu vĩnh viễn vào Supabase mô tả mới cho tệp "${targetFileForAction.name}" thành: "${correctionDesc}". Hãy xác nhận ngắn gọn cho người dùng rằng đã sửa và lưu lại.]`
+                  : `\n\n[Không thể cập nhật mô tả cho tệp "${targetFileForAction.name}": ${updated.error}]`;
+              }
             } else {
               const wantsDetailed =
                 /chi tiết|kỹ hơn|rõ hơn|cụ thể hơn|phân tích sâu|quét lại|xem lại|detail/i.test(
@@ -649,6 +660,9 @@ Quy tắc bắt buộc khi trả lời về tệp:
               .describe("Mô tả nội dung mới chính xác do người dùng yêu cầu"),
           }),
           execute: async ({ fileId, description }) => {
+            if (!isAdmin) {
+              return { error: "Chỉ quản trị viên mới có quyền sửa mô tả tệp." };
+            }
             const files = await getDriveFiles(false);
             const target = files.find((f) => f.id === fileId);
             if (!target) {
@@ -721,6 +735,9 @@ Quy tắc bắt buộc khi trả lời về tệp:
             batchSize: z.number().int().min(1).max(6).optional().default(4),
           }),
           execute: async ({ batchSize }) => {
+            if (!isAdmin) {
+              return { error: "Chỉ quản trị viên mới có quyền quét và đồng bộ media." };
+            }
             if (!userEmail || !supabaseStore.isConfigured()) {
               return {
                 error:
@@ -740,7 +757,7 @@ Quy tắc bắt buộc khi trả lời về tệp:
           }
         : {}),
       onFinish: async ({ text, reasoningText, steps }) => {
-        if (userEmail && supabaseStore.isConfigured()) {
+        if (historyKey && supabaseStore.isConfigured()) {
           const userQuery = extractLastUserText(uiMessages);
           const trimmedText = text.trim();
           if (userQuery && trimmedText) {
@@ -771,7 +788,7 @@ Quy tắc bắt buộc khi trả lời về tệp:
                 ? stepReasonings.join("\n\n")
                 : (reasoningText || "").trim();
 
-            await supabaseStore.appendAiHistory(userEmail, {
+            await supabaseStore.appendAiHistory(historyKey, {
               query: userQuery,
               answer: trimmedText,
               interpretedIntent: userQuery,

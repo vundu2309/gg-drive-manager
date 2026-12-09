@@ -1,43 +1,48 @@
 import { NextResponse } from "next/server";
 import { start } from "workflow/api";
-import { getStoredGoogleSession } from "@/lib/auth";
+import {
+  getMasterDriveOwnerEmail,
+  getSessionUser,
+  requireAdmin,
+} from "@/lib/auth";
 import { supabaseStore } from "@/lib/supabase-store";
 import { aiSyncWorkflow } from "@/workflows/ai-sync";
 
-const STALE_JOB_MS = 10 * 60 * 1000; // 10 minutes without heartbeat -> treat as stale
+const STALE_JOB_MS = 10 * 60 * 1000;
 
 export async function GET() {
   try {
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
-    if (!userEmail) {
-      return NextResponse.json(
-        { error: "Cần đăng nhập Google Drive." },
-        { status: 401 }
-      );
+    const user = await getSessionUser();
+    if (!user) {
+      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
     }
 
     if (!supabaseStore.isConfigured()) {
       return NextResponse.json({ job: null });
     }
 
-    const job = await supabaseStore.getAiSyncJob(userEmail);
+    const ownerEmail = await getMasterDriveOwnerEmail();
+    if (!ownerEmail) {
+      return NextResponse.json({ job: null });
+    }
+
+    const job = await supabaseStore.getAiSyncJob(ownerEmail);
     if (!job) {
       return NextResponse.json({ job: null });
     }
 
-    // Auto-recover if a previous run was interrupted unexpectedly without updating for 10+ minutes
     if (
       job.status === "running" &&
       Date.now() - new Date(job.updatedAt).getTime() > STALE_JOB_MS
     ) {
-      await supabaseStore.upsertAiSyncJob(userEmail, {
+      await supabaseStore.upsertAiSyncJob(ownerEmail, {
         status: "failed",
         stage: "failed",
-        message: "Tác vụ đồng bộ nền bị gián đoạn quá lâu. Hãy bấm Đồng bộ AI để chạy tiếp.",
+        message:
+          "Tác vụ đồng bộ nền bị gián đoạn quá lâu. Hãy bấm Đồng bộ AI để chạy tiếp.",
         error: "Stale workflow heartbeat",
       });
-      const updated = await supabaseStore.getAiSyncJob(userEmail);
+      const updated = await supabaseStore.getAiSyncJob(ownerEmail);
       return NextResponse.json({ job: updated });
     }
 
@@ -53,12 +58,11 @@ export async function GET() {
 
 export async function POST() {
   try {
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
-    if (!userEmail || !session.accessToken) {
+    const admin = await requireAdmin();
+    if (!admin) {
       return NextResponse.json(
-        { error: "Cần đăng nhập Google Drive để đồng bộ AI trên server." },
-        { status: 401 }
+        { error: "Chỉ quản trị viên mới có quyền chạy Đồng bộ AI." },
+        { status: 403 }
       );
     }
 
@@ -69,15 +73,15 @@ export async function POST() {
       );
     }
 
-    // Persist encrypted Google tokens so the durable server workflow can access & refresh Drive without browser cookies
-    await supabaseStore.saveGoogleTokens(userEmail, {
-      accessToken: session.accessToken,
-      refreshToken: session.refreshToken,
-      expiryDate: session.expiryDate,
-    });
+    const ownerEmail = await getMasterDriveOwnerEmail();
+    if (!ownerEmail) {
+      return NextResponse.json(
+        { error: "Chưa kết nối Master Google Drive. Hãy kết nối trước khi đồng bộ." },
+        { status: 400 }
+      );
+    }
 
-    // Avoid starting duplicate concurrent runs if one is actively running
-    const existing = await supabaseStore.getAiSyncJob(userEmail);
+    const existing = await supabaseStore.getAiSyncJob(ownerEmail);
     if (
       existing?.status === "running" &&
       Date.now() - new Date(existing.updatedAt).getTime() <= STALE_JOB_MS
@@ -86,7 +90,7 @@ export async function POST() {
     }
 
     const nowIso = new Date().toISOString();
-    await supabaseStore.upsertAiSyncJob(userEmail, {
+    await supabaseStore.upsertAiSyncJob(ownerEmail, {
       runId: null,
       status: "running",
       stage: "metadata",
@@ -96,12 +100,12 @@ export async function POST() {
       startedAt: nowIso,
     });
 
-    const run = await start(aiSyncWorkflow, [userEmail]);
-    await supabaseStore.upsertAiSyncJob(userEmail, {
+    const run = await start(aiSyncWorkflow, [ownerEmail]);
+    await supabaseStore.upsertAiSyncJob(ownerEmail, {
       runId: run.runId,
     });
 
-    const job = await supabaseStore.getAiSyncJob(userEmail);
+    const job = await supabaseStore.getAiSyncJob(ownerEmail);
     return NextResponse.json({ job, runId: run.runId });
   } catch (err) {
     console.error("POST /api/ai/sync-job error:", err);
@@ -119,24 +123,24 @@ export async function POST() {
 
 export async function DELETE() {
   try {
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
-    if (!userEmail) {
+    const admin = await requireAdmin();
+    if (!admin) {
       return NextResponse.json(
-        { error: "Cần đăng nhập Google Drive." },
-        { status: 401 }
+        { error: "Chỉ quản trị viên mới có quyền dừng Đồng bộ AI." },
+        { status: 403 }
       );
     }
 
-    if (supabaseStore.isConfigured()) {
-      await supabaseStore.upsertAiSyncJob(userEmail, {
+    const ownerEmail = await getMasterDriveOwnerEmail();
+    if (ownerEmail && supabaseStore.isConfigured()) {
+      await supabaseStore.upsertAiSyncJob(ownerEmail, {
         status: "cancelled",
         stage: "cancelled",
         message: "Đang dừng đồng bộ nền trên server...",
       });
     }
 
-    const job = await supabaseStore.getAiSyncJob(userEmail);
+    const job = ownerEmail ? await supabaseStore.getAiSyncJob(ownerEmail) : null;
     return NextResponse.json({ job });
   } catch (err) {
     console.error("DELETE /api/ai/sync-job error:", err);

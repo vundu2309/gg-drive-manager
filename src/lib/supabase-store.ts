@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { decryptJson, encryptJson } from "@/lib/crypto";
 import type { StoredAiConfig } from "@/lib/ai-config";
-import type { AiProviderId, AiSearchResponse } from "@/types/drive";
+import type { AiProviderId, AiSearchResponse, UserRole } from "@/types/drive";
 
 export interface AccountPreferencesRecord {
   safeMode: boolean;
@@ -43,6 +43,47 @@ export interface AiSyncJobRecord {
   error: string | null;
   startedAt: string;
   updatedAt: string;
+}
+
+export interface AppUserRecord {
+  id: string;
+  username: string | null;
+  email: string | null;
+  passwordHash: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  googleSub: string | null;
+  role: UserRole;
+  isActive: boolean;
+  safeMode: boolean;
+  layoutMode: "grid" | "list";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceConfigRecord {
+  ownerEmail: string;
+  googleTokens: StoredGoogleTokens | null;
+  aiConfig: StoredAiConfig | null;
+  updatedAt: string;
+}
+
+function mapAppUserRow(row: Record<string, unknown>): AppUserRecord {
+  return {
+    id: String(row.id),
+    username: row.username ? String(row.username) : null,
+    email: row.email ? String(row.email) : null,
+    passwordHash: row.password_hash ? String(row.password_hash) : null,
+    displayName: String(row.display_name || "User"),
+    avatarUrl: row.avatar_url ? String(row.avatar_url) : null,
+    googleSub: row.google_sub ? String(row.google_sub) : null,
+    role: row.role === "admin" ? "admin" : "member",
+    isActive: row.is_active !== false,
+    safeMode: Boolean(row.safe_mode),
+    layoutMode: row.layout_mode === "list" ? "list" : "grid",
+    createdAt: String(row.created_at || new Date().toISOString()),
+    updatedAt: String(row.updated_at || new Date().toISOString()),
+  };
 }
 
 let cachedClient: SupabaseClient | null = null;
@@ -545,5 +586,301 @@ export const supabaseStore = {
       return false;
     }
     return true;
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Shared Master Workspace Config (single Google Drive + shared AI settings)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  async getWorkspaceConfig(): Promise<WorkspaceConfigRecord | null> {
+    const db = getSupabaseAdmin();
+    if (!db) return null;
+
+    const { data, error } = await db
+      .from("workspace_config")
+      .select("owner_email, google_tokens_encrypted, ai_config_encrypted, updated_at")
+      .eq("id", "default")
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return {
+      ownerEmail: String(data.owner_email || ""),
+      googleTokens: data.google_tokens_encrypted
+        ? decryptJson<StoredGoogleTokens>(String(data.google_tokens_encrypted))
+        : null,
+      aiConfig: data.ai_config_encrypted
+        ? decryptJson<StoredAiConfig>(String(data.ai_config_encrypted))
+        : null,
+      updatedAt: String(data.updated_at || new Date().toISOString()),
+    };
+  },
+
+  async saveWorkspaceDriveTokens(
+    ownerEmail: string,
+    tokens: StoredGoogleTokens
+  ): Promise<boolean> {
+    const db = getSupabaseAdmin();
+    if (!db || !ownerEmail || !tokens.accessToken) return false;
+
+    const normalized = normalizeEmail(ownerEmail);
+    let merged: StoredGoogleTokens = { ...tokens };
+    if (!merged.refreshToken) {
+      const existing = await this.getWorkspaceConfig();
+      if (
+        existing?.ownerEmail === normalized &&
+        existing.googleTokens?.refreshToken
+      ) {
+        merged = { ...merged, refreshToken: existing.googleTokens.refreshToken };
+      }
+    }
+
+    const encrypted = encryptJson(merged);
+    const { error } = await db.from("workspace_config").upsert(
+      {
+        id: "default",
+        owner_email: normalized,
+        google_tokens_encrypted: encrypted,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "id" }
+    );
+    if (error) {
+      console.error("Supabase saveWorkspaceDriveTokens error:", error);
+      return false;
+    }
+    return true;
+  },
+
+  async saveWorkspaceAiConfig(
+    aiConfig: StoredAiConfig,
+    ownerEmail?: string
+  ): Promise<boolean> {
+    const db = getSupabaseAdmin();
+    if (!db) return false;
+
+    const existing = await this.getWorkspaceConfig();
+    const resolvedOwner =
+      (ownerEmail && normalizeEmail(ownerEmail)) ||
+      existing?.ownerEmail ||
+      "";
+
+    const { error } = await db.from("workspace_config").upsert(
+      {
+        id: "default",
+        owner_email: resolvedOwner,
+        ai_provider: aiConfig.provider,
+        ai_config_encrypted: encryptJson(aiConfig),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "id" }
+    );
+    if (error) {
+      console.error("Supabase saveWorkspaceAiConfig error:", error);
+      return false;
+    }
+    return true;
+  },
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Multi-user Accounts (public.app_users)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  async getUserById(id: string): Promise<AppUserRecord | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !id) return null;
+    const { data, error } = await db
+      .from("app_users")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapAppUserRow(data as Record<string, unknown>);
+  },
+
+  async getUserByUsernameOrEmail(
+    identifier: string
+  ): Promise<AppUserRecord | null> {
+    const db = getSupabaseAdmin();
+    const clean = identifier.trim().toLowerCase();
+    if (!db || !clean) return null;
+
+    const col = clean.includes("@") ? "email" : "username";
+    const { data, error } = await db
+      .from("app_users")
+      .select("*")
+      .eq(col, clean)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapAppUserRow(data as Record<string, unknown>);
+  },
+
+  async getUserByGoogleSub(googleSub: string): Promise<AppUserRecord | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !googleSub) return null;
+    const { data, error } = await db
+      .from("app_users")
+      .select("*")
+      .eq("google_sub", googleSub)
+      .maybeSingle();
+    if (error || !data) return null;
+    return mapAppUserRow(data as Record<string, unknown>);
+  },
+
+  async createPasswordUser(params: {
+    username: string;
+    passwordHash: string;
+    displayName: string;
+    email?: string | null;
+    role?: UserRole;
+  }): Promise<{ user: AppUserRecord | null; error?: string }> {
+    const db = getSupabaseAdmin();
+    if (!db) return { user: null, error: "Supabase chưa được cấu hình." };
+
+    const username = params.username.trim().toLowerCase();
+    const email = params.email?.trim().toLowerCase() || null;
+
+    const { data, error } = await db
+      .from("app_users")
+      .insert({
+        username,
+        email,
+        password_hash: params.passwordHash,
+        display_name: params.displayName.trim() || username,
+        role: params.role || "member",
+        is_active: true,
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      if (error?.code === "23505") {
+        return {
+          user: null,
+          error: "Tên đăng nhập hoặc email đã được sử dụng.",
+        };
+      }
+      console.error("Supabase createPasswordUser error:", error);
+      return { user: null, error: "Không thể tạo tài khoản." };
+    }
+    return { user: mapAppUserRow(data as Record<string, unknown>) };
+  },
+
+  async upsertGoogleUser(params: {
+    googleSub: string;
+    email: string;
+    displayName: string;
+    avatarUrl?: string;
+    forceAdmin?: boolean;
+  }): Promise<AppUserRecord | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !params.email) return null;
+
+    const normalizedEmail = normalizeEmail(params.email);
+
+    // 1. Check by google_sub first, then by email (handles pre-seeded admin user)
+    let existing = await this.getUserByGoogleSub(params.googleSub);
+    if (!existing) {
+      existing = await this.getUserByUsernameOrEmail(normalizedEmail);
+    }
+
+    if (existing) {
+      const nextRole: UserRole =
+        params.forceAdmin || existing.role === "admin" ? "admin" : "member";
+      const { data, error } = await db
+        .from("app_users")
+        .update({
+          google_sub: params.googleSub,
+          email: normalizedEmail,
+          display_name: params.displayName || existing.displayName,
+          avatar_url: params.avatarUrl || existing.avatarUrl,
+          role: nextRole,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+      if (error || !data) return existing;
+      return mapAppUserRow(data as Record<string, unknown>);
+    }
+
+    const { data, error } = await db
+      .from("app_users")
+      .insert({
+        google_sub: params.googleSub,
+        email: normalizedEmail,
+        display_name: params.displayName || normalizedEmail.split("@")[0],
+        avatar_url: params.avatarUrl || null,
+        role: params.forceAdmin ? "admin" : "member",
+        is_active: true,
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      console.error("Supabase upsertGoogleUser error:", error);
+      return null;
+    }
+    return mapAppUserRow(data as Record<string, unknown>);
+  },
+
+  async updateUserPreferences(
+    userId: string,
+    patch: { safeMode?: boolean; layoutMode?: "grid" | "list" }
+  ): Promise<boolean> {
+    const db = getSupabaseAdmin();
+    if (!db || !userId) return false;
+
+    const update: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (typeof patch.safeMode === "boolean") update.safe_mode = patch.safeMode;
+    if (patch.layoutMode === "grid" || patch.layoutMode === "list") {
+      update.layout_mode = patch.layoutMode;
+    }
+
+    const { error } = await db
+      .from("app_users")
+      .update(update)
+      .eq("id", userId);
+    return !error;
+  },
+
+  async listUsers(): Promise<AppUserRecord[]> {
+    const db = getSupabaseAdmin();
+    if (!db) return [];
+    const { data, error } = await db
+      .from("app_users")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (error || !data) return [];
+    return data.map((row) => mapAppUserRow(row as Record<string, unknown>));
+  },
+
+  async adminUpdateUser(
+    userId: string,
+    patch: { role?: UserRole; isActive?: boolean }
+  ): Promise<AppUserRecord | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !userId) return null;
+
+    const update: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.role === "admin" || patch.role === "member") {
+      update.role = patch.role;
+    }
+    if (typeof patch.isActive === "boolean") {
+      update.is_active = patch.isActive;
+    }
+
+    const { data, error } = await db
+      .from("app_users")
+      .update(update)
+      .eq("id", userId)
+      .select("*")
+      .single();
+    if (error || !data) return null;
+    return mapAppUserRow(data as Record<string, unknown>);
   },
 };

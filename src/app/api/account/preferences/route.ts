@@ -1,13 +1,12 @@
 import { connection, NextRequest, NextResponse } from "next/server";
-import { getStoredGoogleSession } from "@/lib/auth";
+import { getSessionUser } from "@/lib/auth";
 import { supabaseStore } from "@/lib/supabase-store";
 
 export async function GET() {
   await connection();
-  const session = await getStoredGoogleSession();
-  const email = session?.user?.email;
+  const user = await getSessionUser();
 
-  if (!email || !supabaseStore.isConfigured()) {
+  if (!user || !supabaseStore.isConfigured()) {
     return NextResponse.json({
       persisted: false,
       safeMode: null,
@@ -15,7 +14,20 @@ export async function GET() {
     });
   }
 
-  const settings = await supabaseStore.getAccountSettings(email);
+  if (user.id) {
+    const dbUser = await supabaseStore.getUserById(user.id);
+    if (dbUser) {
+      return NextResponse.json({
+        persisted: true,
+        safeMode: dbUser.safeMode,
+        layoutMode: dbUser.layoutMode,
+      });
+    }
+  }
+
+  const settings = user.email
+    ? await supabaseStore.getAccountSettings(user.email)
+    : null;
   return NextResponse.json({
     persisted: true,
     safeMode: settings?.safeMode ?? false,
@@ -25,23 +37,28 @@ export async function GET() {
 
 export async function PATCH(request: NextRequest) {
   try {
-    const session = await getStoredGoogleSession();
-    const email = session?.user?.email;
+    const user = await getSessionUser();
     const body = (await request.json()) as {
       safeMode?: boolean;
       layoutMode?: "grid" | "list";
     };
 
-    if (!email || !supabaseStore.isConfigured()) {
+    if (!user || !supabaseStore.isConfigured()) {
       return NextResponse.json({ persisted: false });
     }
 
-    const ok = await supabaseStore.upsertAccountSettings(email, {
+    const patch = {
       ...(typeof body.safeMode === "boolean" ? { safeMode: body.safeMode } : {}),
       ...(body.layoutMode === "grid" || body.layoutMode === "list"
         ? { layoutMode: body.layoutMode }
         : {}),
-    });
+    };
+
+    const ok = user.id
+      ? await supabaseStore.updateUserPreferences(user.id, patch)
+      : user.email
+        ? await supabaseStore.upsertAccountSettings(user.email, patch)
+        : false;
 
     return NextResponse.json({ persisted: ok });
   } catch (err) {

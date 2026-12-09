@@ -118,9 +118,12 @@ export async function saveAiConfigCookie(
         : current?.ollamaEmbedModel,
   };
 
-  // Persist encrypted AI config per Google account in Supabase when configured
-  if (userEmail && supabaseStore.isConfigured()) {
-    await supabaseStore.upsertAccountSettings(userEmail, { aiConfig: merged });
+  // Persist encrypted AI config to shared workspace_config (and legacy account_settings) in Supabase
+  if (supabaseStore.isConfigured()) {
+    await supabaseStore.saveWorkspaceAiConfig(merged, userEmail);
+    if (userEmail) {
+      await supabaseStore.upsertAccountSettings(userEmail, { aiConfig: merged });
+    }
   }
 
   const token = await new SignJWT(merged as unknown as Record<string, unknown>)
@@ -142,11 +145,15 @@ export async function saveAiConfigCookie(
 export async function getResolvedAiConfig(
   userEmail?: string
 ): Promise<ResolvedAiConfig> {
+  const wsConfig = supabaseStore.isConfigured()
+    ? await supabaseStore.getWorkspaceConfig()
+    : null;
   const dbSettings =
-    userEmail && supabaseStore.isConfigured()
+    !wsConfig?.aiConfig && userEmail && supabaseStore.isConfigured()
       ? await supabaseStore.getAccountSettings(userEmail)
       : null;
-  const stored = dbSettings?.aiConfig ?? (await getStoredAiConfigCookie());
+  const stored =
+    wsConfig?.aiConfig ?? dbSettings?.aiConfig ?? (await getStoredAiConfigCookie());
 
   const geminiApiKey = (
     stored?.geminiApiKey ||

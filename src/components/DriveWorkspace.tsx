@@ -43,6 +43,7 @@ import {
   type AiChatTurn,
 } from "@/components/AiAssistantPanel";
 import { AiSettingsModal } from "@/components/AiSettingsModal";
+import { AdminUsersModal } from "@/components/AdminUsersModal";
 import { PhotosPickerView } from "@/components/PhotosPickerView";
 import {
   TaskProgressTray,
@@ -186,6 +187,7 @@ export function DriveWorkspace() {
   const [moveTarget, setMoveTarget] = useState<DriveItem | null>(null);
   const [allFolders, setAllFolders] = useState<DriveItem[]>([]);
   const [oauthSetupOpen, setOauthSetupOpen] = useState(false);
+  const [adminModalOpen, setAdminModalOpen] = useState(false);
 
   // Drag & drop upload
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -848,6 +850,7 @@ export function DriveWorkspace() {
   // Drag & Drop handlers
   function onDragEnter(e: React.DragEvent) {
     e.preventDefault();
+    if (!isAdmin) return;
     dragDepthRef.current++;
     if (e.dataTransfer.types.includes("Files")) {
       setIsDraggingOver(true);
@@ -856,6 +859,7 @@ export function DriveWorkspace() {
 
   function onDragLeave(e: React.DragEvent) {
     e.preventDefault();
+    if (!isAdmin) return;
     dragDepthRef.current--;
     if (dragDepthRef.current <= 0) {
       dragDepthRef.current = 0;
@@ -867,6 +871,7 @@ export function DriveWorkspace() {
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDraggingOver(false);
+    if (!isAdmin) return;
     if (e.dataTransfer.files?.length) {
       handleUploadFiles(e.dataTransfer.files);
     }
@@ -876,6 +881,7 @@ export function DriveWorkspace() {
   const files = filteredItems.filter((i) => !i.isFolder);
   const hasRightPane = rightPane !== "none";
   const driveMode = session?.mode || "demo";
+  const isAdmin = session?.user?.role === "admin";
 
   return (
     <div
@@ -907,6 +913,7 @@ export function DriveWorkspace() {
           onTriggerUpload={() => fileInputRef.current?.click()}
           onOpenNewFolder={() => setNewFolderOpen(true)}
           onOpenAiSettings={() => setAiSettingsOpen(true)}
+          onOpenAdminModal={() => setAdminModalOpen(true)}
           onConnectGoogle={handleConnectGoogle}
           onDisconnectGoogle={handleDisconnectGoogle}
           quota={quota}
@@ -938,6 +945,10 @@ export function DriveWorkspace() {
               onOpenAiSettings={() => {
                 setMobileSidebarOpen(false);
                 setAiSettingsOpen(true);
+              }}
+              onOpenAdminModal={() => {
+                setMobileSidebarOpen(false);
+                setAdminModalOpen(true);
               }}
               onConnectGoogle={() => {
                 setMobileSidebarOpen(false);
@@ -1336,6 +1347,7 @@ export function DriveWorkspace() {
                               <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
                             )}
                             <ItemActionMenu
+                              isAdmin={isAdmin}
                               item={folder}
                               isOpen={openMenuId === folder.id}
                               onToggle={() =>
@@ -1459,6 +1471,7 @@ export function DriveWorkspace() {
                               </div>
 
                               <ItemActionMenu
+                              isAdmin={isAdmin}
                                 item={file}
                                 isOpen={openMenuId === file.id}
                                 onToggle={() =>
@@ -1557,6 +1570,7 @@ export function DriveWorkspace() {
                           </td>
                           <td className="px-2 py-2.5 text-right">
                             <ItemActionMenu
+                              isAdmin={isAdmin}
                               item={item}
                               isOpen={openMenuId === item.id}
                               onToggle={() =>
@@ -1605,6 +1619,7 @@ export function DriveWorkspace() {
               aiConfig={session?.ai || null}
               currentFiles={items}
               mode={driveMode}
+              isAdmin={isAdmin}
               externalQuery={aiExternalQuery}
               hydratedHistory={aiTurns}
               onClearHistory={handleClearAiHistory}
@@ -1616,6 +1631,7 @@ export function DriveWorkspace() {
                 item={selectedItem}
                 mode={driveMode}
                 safeMode={safeMode}
+                isAdmin={isAdmin}
                 canReturnToAi={openedFromAi || aiMessageCount > 0}
                 onReturnToAi={() => setRightPane("ai")}
                 onClose={() => {
@@ -1663,27 +1679,31 @@ export function DriveWorkspace() {
             <Clock className="h-5 w-5" />
             <span>Gần đây</span>
           </button>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm active:scale-[0.95] disabled:opacity-50"
-            aria-label="Tải tệp lên"
-          >
-            <Upload className="h-5 w-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSelectView("photos")}
-            className={`flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10.5px] font-medium ${
-              activeView === "photos" && rightPane !== "ai"
-                ? "text-[#2563EB]"
-                : "text-[#71717A]"
-            }`}
-          >
-            <ImageIcon className="h-5 w-5" />
-            <span>Photos</span>
-          </button>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploading}
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-sm active:scale-[0.95] disabled:opacity-50"
+                aria-label="Tải tệp lên"
+              >
+                <Upload className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectView("photos")}
+                className={`flex min-h-[44px] min-w-[56px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 text-[10.5px] font-medium ${
+                  activeView === "photos" && rightPane !== "ai"
+                    ? "text-[#2563EB]"
+                    : "text-[#71717A]"
+                }`}
+              >
+                <ImageIcon className="h-5 w-5" />
+                <span>Photos</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -1756,6 +1776,16 @@ export function DriveWorkspace() {
         onClose={() => setOauthSetupOpen(false)}
       />
 
+      {isAdmin && (
+        <AdminUsersModal
+          open={adminModalOpen}
+          onClose={() => setAdminModalOpen(false)}
+          currentUserId={session?.user?.id}
+          masterDriveConnected={session?.masterDriveConnected}
+          masterDriveEmail={session?.masterDriveEmail}
+        />
+      )}
+
       {/* Per-Task Progress % Tray */}
       <TaskProgressTray tasks={tasks} onDismiss={dismissTask} />
 
@@ -1780,6 +1810,7 @@ export function DriveWorkspace() {
 
 interface ItemActionMenuProps {
   item: DriveItem;
+  isAdmin?: boolean;
   isOpen: boolean;
   onToggle: () => void;
   onOpen: () => void;
@@ -1794,6 +1825,7 @@ interface ItemActionMenuProps {
 
 function ItemActionMenu({
   item,
+  isAdmin = true,
   isOpen,
   onToggle,
   onOpen,
@@ -1849,61 +1881,65 @@ function ItemActionMenu({
                   Tải xuống
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  onToggle();
-                  onRename();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-              >
-                <Pencil className="h-3.5 w-3.5 text-[#71717A]" />
-                Đổi tên
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onToggle();
-                  onMove();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-              >
-                <FolderInput className="h-3.5 w-3.5 text-[#71717A]" />
-                Di chuyển
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onToggle();
-                  onToggleStar();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-              >
-                <Star
-                  className={`h-3.5 w-3.5 ${
-                    item.starred
-                      ? "fill-amber-400 text-amber-500"
-                      : "text-[#71717A]"
-                  }`}
-                />
-                {item.starred ? "Bỏ gắn sao" : "Gắn sao"}
-              </button>
-              <div className="my-1 h-px bg-[#F2F1ED]" />
-              <button
-                type="button"
-                onClick={() => {
-                  onToggle();
-                  onTrash();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Chuyển vào thùng rác
-              </button>
+              {isAdmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggle();
+                      onRename();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[#71717A]" />
+                    Đổi tên
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggle();
+                      onMove();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+                  >
+                    <FolderInput className="h-3.5 w-3.5 text-[#71717A]" />
+                    Di chuyển
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggle();
+                      onToggleStar();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
+                  >
+                    <Star
+                      className={`h-3.5 w-3.5 ${
+                        item.starred
+                          ? "fill-amber-400 text-amber-500"
+                          : "text-[#71717A]"
+                      }`}
+                    />
+                    {item.starred ? "Bỏ gắn sao" : "Gắn sao"}
+                  </button>
+                  <div className="my-1 h-px bg-[#F2F1ED]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggle();
+                      onTrash();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Chuyển vào thùng rác
+                  </button>
+                </>
+              )}
             </>
           )}
 
-          {item.trashed && (
+          {item.trashed && isAdmin && (
             <>
               <button
                 type="button"

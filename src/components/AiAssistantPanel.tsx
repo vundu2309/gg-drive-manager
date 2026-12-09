@@ -45,6 +45,7 @@ interface AiAssistantPanelProps {
   aiConfig: AiConfigPublic | null;
   currentFiles: DriveItem[];
   mode: "google" | "demo";
+  isAdmin?: boolean;
   externalQuery?: { id: number; text: string } | null;
   hydratedHistory?: AiChatTurn[];
   onClearHistory?: () => void | Promise<void>;
@@ -234,6 +235,7 @@ export function AiAssistantPanel({
   aiConfig,
   currentFiles,
   mode,
+  isAdmin = true,
   externalQuery,
   hydratedHistory,
   onClearHistory,
@@ -526,7 +528,7 @@ export function AiAssistantPanel({
         </div>
 
         <div className="flex items-center gap-1">
-          {mode === "google" && aiConfig?.configured && (
+          {mode === "google" && aiConfig?.configured && isAdmin && (
             <button
               type="button"
               onClick={handleUnifiedAiSync}
@@ -570,15 +572,17 @@ export function AiAssistantPanel({
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={onOpenAiSettings}
-            title="Cài đặt AI Provider"
-            aria-label="Cài đặt AI Provider"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B]"
-          >
-            <Settings2 className="h-4 w-4" />
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAiSettings}
+              title="Cài đặt AI Provider"
+              aria-label="Cài đặt AI Provider"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B]"
+            >
+              <Settings2 className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}

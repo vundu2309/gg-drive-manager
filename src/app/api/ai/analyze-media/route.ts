@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getResolvedAiConfig } from "@/lib/ai-config";
-import { getStoredGoogleSession } from "@/lib/auth";
+import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -10,13 +10,19 @@ import {
 
 export async function POST(request: NextRequest) {
   try {
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
+    const admin = await requireAdmin();
+    if (!admin) {
+      return NextResponse.json(
+        { error: "Chỉ quản trị viên mới có quyền quét nội dung Ảnh/Video." },
+        { status: 403 }
+      );
+    }
 
+    const userEmail = await getMasterDriveOwnerEmail();
     if (!userEmail) {
       return NextResponse.json(
-        { error: "Cần đăng nhập Google Drive để quét nội dung Ảnh/Video." },
-        { status: 401 }
+        { error: "Chưa kết nối Master Google Drive để quét nội dung Ảnh/Video." },
+        { status: 400 }
       );
     }
 

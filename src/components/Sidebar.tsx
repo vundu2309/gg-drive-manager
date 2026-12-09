@@ -11,6 +11,7 @@ import {
   Star,
   Trash2,
   Upload,
+  Users,
 } from "lucide-react";
 import { formatBytes } from "@/lib/format";
 import type { DriveSessionInfo, DriveView, StorageQuota } from "@/types/drive";
@@ -21,6 +22,7 @@ interface SidebarProps {
   onTriggerUpload: () => void;
   onOpenNewFolder: () => void;
   onOpenAiSettings: () => void;
+  onOpenAdminModal?: () => void;
   onConnectGoogle: () => void;
   onDisconnectGoogle: () => void;
   quota: StorageQuota | null;
@@ -46,12 +48,17 @@ export function Sidebar({
   onTriggerUpload,
   onOpenNewFolder,
   onOpenAiSettings,
+  onOpenAdminModal,
   onConnectGoogle,
   onDisconnectGoogle,
   quota,
   session,
   uploading,
 }: SidebarProps) {
+  const isAdmin = session?.user?.role === "admin";
+  const visibleNavItems = isAdmin
+    ? NAV_ITEMS
+    : NAV_ITEMS.filter((i) => i.id !== "photos" && i.id !== "trash");
   const usagePct =
     quota && quota.limit > 0
       ? Math.min(100, Math.round((quota.usage / quota.limit) * 100))
@@ -74,31 +81,33 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Primary Creation Actions */}
-      <div className="mb-5 flex gap-2">
-        <button
-          type="button"
-          onClick={onTriggerUpload}
-          disabled={uploading}
-          className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-3 py-2.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.97] disabled:opacity-60"
-        >
-          <Upload className="h-4 w-4" />
-          <span>{uploading ? "Đang tải..." : "Tải lên"}</span>
-        </button>
-        <button
-          type="button"
-          onClick={onOpenNewFolder}
-          title="Tạo thư mục mới"
-          aria-label="Tạo thư mục mới"
-          className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#E7E6E2] bg-white text-[#18181B] transition-[background-color,border-color,transform] duration-150 hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.97]"
-        >
-          <FolderPlus className="h-4 w-4" />
-        </button>
-      </div>
+      {/* Primary Creation Actions (Admin only) */}
+      {isAdmin && (
+        <div className="mb-5 flex gap-2">
+          <button
+            type="button"
+            onClick={onTriggerUpload}
+            disabled={uploading}
+            className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-3 py-2.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#1D4ED8] active:scale-[0.97] disabled:opacity-60"
+          >
+            <Upload className="h-4 w-4" />
+            <span>{uploading ? "Đang tải..." : "Tải lên"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNewFolder}
+            title="Tạo thư mục mới"
+            aria-label="Tạo thư mục mới"
+            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#E7E6E2] bg-white text-[#18181B] transition-[background-color,border-color,transform] duration-150 hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.97]"
+          >
+            <FolderPlus className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       {/* Navigation */}
       <nav className="flex-1 space-y-0.5" aria-label="Điều hướng Drive">
-        {NAV_ITEMS.map((item) => {
+        {visibleNavItems.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
           return (
@@ -122,28 +131,52 @@ export function Sidebar({
           );
         })}
 
-        <div className="my-3 h-px bg-[#E7E6E2]" />
+        {isAdmin && (
+          <>
+            <div className="my-3 h-px bg-[#E7E6E2]" />
 
-        <button
-          type="button"
-          onClick={onOpenAiSettings}
-          className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#52525B] transition-[background-color,color] duration-150 hover:bg-black/[0.04] hover:text-[#18181B]"
-        >
-          <span className="flex items-center gap-2.5">
-            <Settings2 className="h-4 w-4 text-[#71717A]" />
-            <span>Cài đặt AI</span>
-          </span>
-          <span
-            className={`h-2 w-2 rounded-full ${
-              session?.ai?.configured ? "bg-emerald-500" : "bg-amber-400"
-            }`}
-            title={
-              session?.ai?.configured
-                ? `Đang dùng ${session.ai.provider}`
-                : "Chưa cấu hình AI"
-            }
-          />
-        </button>
+            <button
+              type="button"
+              onClick={onOpenAiSettings}
+              className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#52525B] transition-[background-color,color] duration-150 hover:bg-black/[0.04] hover:text-[#18181B]"
+            >
+              <span className="flex items-center gap-2.5">
+                <Settings2 className="h-4 w-4 text-[#71717A]" />
+                <span>Cài đặt AI</span>
+              </span>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  session?.ai?.configured ? "bg-emerald-500" : "bg-amber-400"
+                }`}
+                title={
+                  session?.ai?.configured
+                    ? `Đang dùng ${session.ai.provider}`
+                    : "Chưa cấu hình AI"
+                }
+              />
+            </button>
+
+            {onOpenAdminModal && (
+              <button
+                type="button"
+                onClick={onOpenAdminModal}
+                className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#52525B] transition-[background-color,color] duration-150 hover:bg-black/[0.04] hover:text-[#18181B]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Users className="h-4 w-4 text-[#71717A]" />
+                  <span>Quản trị & Master Drive</span>
+                </span>
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    session?.masterDriveConnected
+                      ? "bg-emerald-500"
+                      : "bg-amber-400"
+                  }`}
+                />
+              </button>
+            )}
+          </>
+        )}
       </nav>
 
       {/* Storage Quota */}
@@ -171,7 +204,7 @@ export function Sidebar({
 
       {/* Account / Sign Out */}
       <div className="mt-3 rounded-xl border border-[#E7E6E2] bg-white p-3">
-        {session?.mode === "google" ? (
+        {session?.authenticated ? (
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -179,9 +212,20 @@ export function Sidebar({
                 <span className="truncate text-[12.5px] font-semibold text-[#18181B]">
                   {session.user.name}
                 </span>
+                <span
+                  className={`shrink-0 rounded px-1 py-0.5 text-[9.5px] font-semibold uppercase ${
+                    isAdmin
+                      ? "bg-indigo-100 text-indigo-700"
+                      : "bg-zinc-100 text-zinc-600"
+                  }`}
+                >
+                  {isAdmin ? "Admin" : "Member"}
+                </span>
               </div>
               <p className="mt-0.5 truncate text-[11px] text-[#71717A]">
-                {session.user.email}
+                {session.user.username
+                  ? `@${session.user.username}`
+                  : session.user.email}
               </p>
             </div>
             <button

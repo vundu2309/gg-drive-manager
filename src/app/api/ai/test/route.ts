@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getResolvedAiConfig } from "@/lib/ai-config";
-import { getStoredGoogleSession } from "@/lib/auth";
+import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function POST(request: NextRequest) {
   try {
+    const admin = await requireAdmin();
+    if (!admin) {
+      return NextResponse.json(
+        { ok: false, error: "Chỉ quản trị viên mới có quyền kiểm tra Cài đặt AI." },
+        { status: 403 }
+      );
+    }
+
     const body = (await request.json()) as {
       provider?: AiProviderId | "voyage";
       geminiApiKey?: string;
@@ -18,8 +26,8 @@ export async function POST(request: NextRequest) {
       ollamaModel?: string;
     };
 
-    const session = await getStoredGoogleSession();
-    const saved = await getResolvedAiConfig(session?.user?.email);
+    const ownerEmail = await getMasterDriveOwnerEmail();
+    const saved = await getResolvedAiConfig(ownerEmail || undefined);
     const provider = body.provider || saved.provider;
     const started = Date.now();
 

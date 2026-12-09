@@ -1,8 +1,17 @@
 import { connection, NextRequest, NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
 import { photosService, PhotosScopeError } from "@/lib/photos-service";
 
 export async function POST() {
   try {
+    const admin = await requireAdmin();
+    if (!admin) {
+      return NextResponse.json(
+        { error: "Chỉ quản trị viên mới có quyền truy cập Google Photos." },
+        { status: 403 }
+      );
+    }
+
     const session = await photosService.createSession();
     return NextResponse.json(session, { status: 201 });
   } catch (err) {
