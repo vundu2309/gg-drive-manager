@@ -471,13 +471,17 @@ export const driveService = {
     return true;
   },
 
-  async readFileContentForAi(item: DriveItem): Promise<string | null> {
+  async readFileContentForAi(
+    item: DriveItem,
+    options?: { userEmail?: string; maxChars?: number }
+  ): Promise<string | null> {
     if (item.isFolder) return null;
+    const maxChars = options?.maxChars ?? 12000;
     if (item.previewContent && !item.previewContent.startsWith("data:")) {
-      return item.previewContent.slice(0, 12000);
+      return item.previewContent.slice(0, maxChars);
     }
 
-    const drive = await getDriveClient();
+    const drive = await getDriveClient(options?.userEmail);
     if (!drive) return null;
 
     const mime = item.mimeType.toLowerCase();
@@ -498,7 +502,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
-          .slice(0, 12000);
+          .slice(0, maxChars);
       }
 
       if (mime === "application/vnd.google-apps.spreadsheet") {
@@ -508,7 +512,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
-          .slice(0, 12000);
+          .slice(0, maxChars);
       }
 
       if (isTextLike && item.size > 0 && item.size <= 1_000_000) {
@@ -518,7 +522,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
-          .slice(0, 12000);
+          .slice(0, maxChars);
       }
     } catch {
       return null;

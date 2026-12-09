@@ -459,6 +459,70 @@ export const supabaseStore = {
     return upserted;
   },
 
+  async upsertDriveChunks(
+    email: string,
+    embedModel: string,
+    rows: Array<{
+      fileId: string;
+      chunkIndex: number;
+      modifiedTime: string;
+      mimeType: string;
+      trashed: boolean;
+      chunkText: string;
+      embedding: number[];
+    }>
+  ): Promise<number> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || rows.length === 0) return 0;
+
+    const valid = rows.filter((r) => r.embedding.length === 1024);
+    if (valid.length === 0) return 0;
+
+    const normalizedEmail = normalizeEmail(email);
+    const nowIso = new Date().toISOString();
+    const touchedFileIds = Array.from(new Set(valid.map((r) => r.fileId)));
+
+    // Remove stale chunks for updated files so shrunk documents don't retain orphan chunks
+    for (let i = 0; i < touchedFileIds.length; i += 100) {
+      await db
+        .from("drive_file_chunks")
+        .delete()
+        .eq("user_email", normalizedEmail)
+        .eq("embed_model", embedModel)
+        .in("file_id", touchedFileIds.slice(i, i + 100));
+    }
+
+    let upserted = 0;
+    for (let i = 0; i < valid.length; i += 100) {
+      const batch = valid.slice(i, i + 100).map((r) => ({
+        user_email: normalizedEmail,
+        file_id: r.fileId,
+        embed_model: embedModel,
+        chunk_index: r.chunkIndex,
+        modified_time: r.modifiedTime,
+        mime_type: r.mimeType,
+        trashed: r.trashed,
+        chunk_text: r.chunkText,
+        embedding: `[${r.embedding.join(",")}]`,
+        updated_at: nowIso,
+      }));
+
+      const { error } = await db
+        .from("drive_file_chunks")
+        .upsert(batch, {
+          onConflict: "user_email,file_id,embed_model,chunk_index",
+        });
+
+      if (error) {
+        console.error("Supabase upsertDriveChunks error:", error);
+        break;
+      }
+      upserted += batch.length;
+    }
+
+    return upserted;
+  },
+
   async matchDriveFilesByVector(
     email: string,
     embedModel: string,

@@ -123,7 +123,7 @@ function computeLexicalScore(
   const normBody = normalizeSearchText(
     `${getVietnameseFileTypeLabel(item)} ${normPath} ${item.modifiedTime ? item.modifiedTime.slice(0, 10) : ""} ${item.description || ""} ${(item.tags || []).join(" ")} ${cachedExcerpt || ""} ${
       item.previewContent && !item.previewContent.startsWith("data:")
-        ? item.previewContent.slice(0, 2000)
+        ? item.previewContent.slice(0, 20000)
         : ""
     }`
   );
@@ -230,6 +230,148 @@ export function buildFileDocumentText(item: DriveItem): string {
       : "",
   ];
   return parts.filter(Boolean).join("\n");
+}
+
+const DEFAULT_CHUNK_TARGET_TOKENS = 400;
+const DEFAULT_CHUNK_MIN_TOKENS = 300;
+const DEFAULT_CHUNK_MAX_TOKENS = 500;
+const DEFAULT_CHUNK_OVERLAP_TOKENS = 50;
+const DEFAULT_MAX_CHUNKS_PER_FILE = 20;
+
+/**
+ * Estimates token count for Vietnamese + English text (~1.25 tokens per whitespace word).
+ */
+export function estimateTokenCount(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  return Math.ceil(words.length * 1.25);
+}
+
+/**
+ * Splits long text into overlapping 300–500 token chunks along paragraph/word boundaries.
+ * Returns a single-element array when the text already fits within `maxTokens`.
+ */
+export function chunkDocumentText(
+  text: string,
+  options: {
+    targetTokens?: number;
+    minTokens?: number;
+    maxTokens?: number;
+    overlapTokens?: number;
+    maxChunks?: number;
+  } = {}
+): string[] {
+  const cleaned = text.replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return [];
+
+  const targetTokens = options.targetTokens ?? DEFAULT_CHUNK_TARGET_TOKENS;
+  const minTokens = options.minTokens ?? DEFAULT_CHUNK_MIN_TOKENS;
+  const maxTokens = options.maxTokens ?? DEFAULT_CHUNK_MAX_TOKENS;
+  const overlapTokens = options.overlapTokens ?? DEFAULT_CHUNK_OVERLAP_TOKENS;
+  const maxChunks = options.maxChunks ?? DEFAULT_MAX_CHUNKS_PER_FILE;
+
+  if (estimateTokenCount(cleaned) <= maxTokens) {
+    return [cleaned];
+  }
+
+  const targetWords = Math.max(120, Math.floor(targetTokens / 1.25));
+  const minWords = Math.max(80, Math.floor(minTokens / 1.25));
+  const maxWords = Math.max(targetWords, Math.floor(maxTokens / 1.25));
+  const overlapWords = Math.max(0, Math.floor(overlapTokens / 1.25));
+
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  const chunks: string[] = [];
+  let start = 0;
+
+  while (start < words.length && chunks.length < maxChunks) {
+    let end = Math.min(words.length, start + targetWords);
+
+    // If remaining tail is small, pull it into this chunk up to maxWords
+    if (words.length - end > 0 && words.length - end < Math.floor(minWords * 0.45)) {
+      if (words.length - start <= maxWords) {
+        end = words.length;
+      }
+    } else if (end < words.length) {
+      // Try to end cleanly at sentence punctuation within [minWords, maxWords]
+      const searchUpper = Math.min(words.length, start + maxWords);
+      let bestBoundary = -1;
+      for (let i = end; i < searchUpper; i++) {
+        if (/[.!?。]$/.test(words[i])) {
+          bestBoundary = i + 1;
+          break;
+        }
+      }
+      if (bestBoundary === -1) {
+        const searchLower = Math.max(start + minWords, end - 40);
+        for (let i = end - 1; i >= searchLower; i--) {
+          if (/[.!?。]$/.test(words[i])) {
+            bestBoundary = i + 1;
+            break;
+          }
+        }
+      }
+      if (bestBoundary !== -1) {
+        end = bestBoundary;
+      }
+    }
+
+    chunks.push(words.slice(start, end).join(" "));
+    if (end >= words.length) break;
+
+    const nextStart = Math.max(start + 1, end - overlapWords);
+    start = nextStart;
+  }
+
+  return chunks;
+}
+
+/**
+ * Builds contextualized 300–500 token chunks for a Drive file.
+ * Short documents return a single metadata+body string; long documents return
+ * multiple chunks prefixed with file metadata so every chunk preserves file identity.
+ */
+export function buildFileChunksForEmbedding(
+  item: DriveItem,
+  fullText?: string
+): string[] {
+  const body = (
+    fullText ??
+    (item.previewContent && !item.previewContent.startsWith("data:")
+      ? item.previewContent
+      : "")
+  ).trim();
+
+  if (!body || estimateTokenCount(body) <= DEFAULT_CHUNK_MAX_TOKENS) {
+    const base = buildFileDocumentText(item);
+    return fullText && !base.includes(body.slice(0, 80))
+      ? [`${base}\n${body}`]
+      : [base];
+  }
+
+  const cleanName = splitIdentifierTokens(item.name);
+  const nameLine =
+    cleanName && cleanName !== item.name
+      ? `${item.name} (${cleanName})`
+      : item.name;
+  const parentPath = formatParentPathForSearch(item);
+  const typeLabel = getVietnameseFileTypeLabel(item);
+  const dateLabel = item.modifiedTime
+    ? `Ngày sửa: ${item.modifiedTime.slice(0, 10)}`
+    : "";
+  const header = [
+    nameLine,
+    parentPath ? `Thư mục: ${parentPath}` : "",
+    `Loại: ${typeLabel}`,
+    dateLabel,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  const rawChunks = chunkDocumentText(body);
+  return rawChunks.map(
+    (chunk, idx) => `${header} [Đoạn ${idx + 1}/${rawChunks.length}]\n${chunk}`
+  );
 }
 
 async function computeEmbeddingsDetailed(
@@ -594,20 +736,30 @@ async function rankByVectorSimilarity(
     }
   }
 
-  // Fallback path: in-memory cosine cache (Demo Mode or non-768 Ollama model)
+  // Fallback path: in-memory cosine cache (Demo Mode or non-1024 Ollama model)
+  // Supports multi-chunk scoring for long documents (merged back to file by max similarity)
   const cache = getEmbeddingCache();
   const embedPool = files.slice(0, 240);
-  const missingFiles: DriveItem[] = [];
+  const fileChunkKeys = new Map<string, string[]>();
+  const missingKeys: string[] = [];
   const missingTexts: string[] = [];
 
   for (const file of embedPool) {
-    const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
-    if (!cache.has(key)) {
-      missingFiles.push(file);
-      const excerpt = cachedExcerpts.get(file.id);
-      const baseText = buildFileDocumentText(file);
-      missingTexts.push(excerpt ? `${baseText}\n${excerpt}` : baseText);
+    const excerpt = cachedExcerpts.get(file.id);
+    const chunks = buildFileChunksForEmbedding(file, excerpt);
+    const keys: string[] = [];
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const key =
+        chunks.length === 1
+          ? `${embedModelKey}:${file.id}:${file.modifiedTime}`
+          : `${embedModelKey}:${file.id}:${file.modifiedTime}:c${idx}`;
+      keys.push(key);
+      if (!cache.has(key)) {
+        missingKeys.push(key);
+        missingTexts.push(chunks[idx]);
+      }
     }
+    fileChunkKeys.set(file.id, keys);
   }
 
   const [queryVecs, docVecs] = await Promise.all([
@@ -632,19 +784,22 @@ async function rankByVectorSimilarity(
   }
 
   const queryVector = queryVecs[0];
-  for (let i = 0; i < missingFiles.length; i++) {
-    const file = missingFiles[i];
-    const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
-    cache.set(key, docVecs[i]);
+  for (let i = 0; i < missingKeys.length; i++) {
+    cache.set(missingKeys[i], docVecs[i]);
   }
 
   const scored = files.map((file) => {
-    const key = `${embedModelKey}:${file.id}:${file.modifiedTime}`;
-    const docVec = cache.get(key);
-    const similarity = docVec
-      ? Math.max(0, cosineSimilarity(queryVector, docVec))
-      : 0;
-    return { file, similarity };
+    const keys = fileChunkKeys.get(file.id) || [
+      `${embedModelKey}:${file.id}:${file.modifiedTime}`,
+    ];
+    let bestSim = 0;
+    for (const key of keys) {
+      const docVec = cache.get(key);
+      if (!docVec) continue;
+      const sim = Math.max(0, cosineSimilarity(queryVector, docVec));
+      if (sim > bestSim) bestSim = sim;
+    }
+    return { file, similarity: bestSim };
   });
 
   scored.sort((a, b) => b.similarity - a.similarity);
@@ -656,14 +811,34 @@ async function rankByVectorSimilarity(
   };
 }
 
+function isChunkableTextFile(item: DriveItem): boolean {
+  if (item.isFolder || item.trashed) return false;
+  const mime = item.mimeType.toLowerCase();
+  return (
+    mime === "application/vnd.google-apps.document" ||
+    mime === "application/vnd.google-apps.spreadsheet" ||
+    mime.startsWith("text/") ||
+    mime.includes("json") ||
+    mime.includes("javascript") ||
+    mime.includes("xml") ||
+    /\.(txt|md|js|ts|tsx|jsx|json|css|html|py|java|go|rs|sql|yaml|yml|csv)$/i.test(
+      item.name
+    )
+  );
+}
+
 export async function syncDriveEmbeddingsIndex(
   userEmail: string,
   files: DriveItem[],
-  batchSize = 80
+  batchSize = 80,
+  options?: {
+    contentLoader?: (item: DriveItem) => Promise<string | null>;
+  }
 ): Promise<{
   totalFiles: number;
   alreadyIndexed: number;
   newlyIndexed: number;
+  chunksIndexed?: number;
   remaining: number;
   embedModel: string;
   rateLimited?: boolean;
@@ -714,7 +889,39 @@ export async function syncDriveEmbeddingsIndex(
   const batchFiles = missingFiles.slice(0, safeBatchSize);
   const batchTexts = missingTexts.slice(0, safeBatchSize);
 
+  // Optionally load full text for chunkable text/Docs files in this batch (capped at 6/batch for speed)
+  const loadedFullTextMap = new Map<string, string>();
+  if (options?.contentLoader && batchFiles.length > 0) {
+    const textCandidates = batchFiles
+      .filter((f) => isChunkableTextFile(f))
+      .slice(0, 6);
+    if (textCandidates.length > 0) {
+      const loaded = await Promise.all(
+        textCandidates.map(async (f) => ({
+          id: f.id,
+          text: await options.contentLoader!(f).catch(() => null),
+        }))
+      );
+      for (const item of loaded) {
+        if (item.text && item.text.trim()) {
+          loadedFullTextMap.set(item.id, item.text.trim());
+        }
+      }
+      for (let i = 0; i < batchFiles.length; i++) {
+        const fullText = loadedFullTextMap.get(batchFiles[i].id);
+        if (fullText && !existingExcerpts.has(batchFiles[i].id)) {
+          const baseText = buildFileDocumentText({
+            ...batchFiles[i],
+            previewContent: fullText.slice(0, 1500),
+          });
+          batchTexts[i] = baseText;
+        }
+      }
+    }
+  }
+
   let newlyIndexed = 0;
+  let chunksIndexed = 0;
   let embedError: string | undefined;
   let rateLimited = false;
 
@@ -736,10 +943,60 @@ export async function syncDriveEmbeddingsIndex(
           size: file.size,
           starred: file.starred,
           trashed: file.trashed,
-          contentExcerpt: existingExcerpts.get(file.id) ?? undefined,
+          contentExcerpt:
+            existingExcerpts.get(file.id) ??
+            loadedFullTextMap.get(file.id)?.slice(0, 2000) ??
+            undefined,
           embedding: embRes.vectors![i],
         }))
       );
+
+      // Build and index 300-500 token chunks for any long documents in this batch
+      const chunkEntries: Array<{
+        file: DriveItem;
+        chunkIndex: number;
+        chunkText: string;
+      }> = [];
+      for (const file of batchFiles) {
+        const fullText =
+          loadedFullTextMap.get(file.id) ||
+          existingExcerpts.get(file.id) ||
+          (file.previewContent && !file.previewContent.startsWith("data:")
+            ? file.previewContent
+            : "");
+        if (!fullText || estimateTokenCount(fullText) <= DEFAULT_CHUNK_MAX_TOKENS) {
+          continue;
+        }
+        const chunks = buildFileChunksForEmbedding(file, fullText);
+        if (chunks.length > 1) {
+          chunks.forEach((chunkText, chunkIndex) => {
+            chunkEntries.push({ file, chunkIndex, chunkText });
+          });
+        }
+      }
+
+      if (chunkEntries.length > 0) {
+        const chunkEmb = await computeEmbeddingsDetailed(
+          chunkEntries.map((c) => c.chunkText),
+          cfg,
+          "RETRIEVAL_DOCUMENT"
+        );
+        if (chunkEmb.vectors && chunkEmb.vectors.length === chunkEntries.length) {
+          chunksIndexed = await supabaseStore.upsertDriveChunks(
+            userEmail,
+            embedModelKey,
+            chunkEntries.map((entry, idx) => ({
+              fileId: entry.file.id,
+              chunkIndex: entry.chunkIndex,
+              modifiedTime: entry.file.modifiedTime,
+              mimeType: entry.file.mimeType,
+              trashed: entry.file.trashed,
+              chunkText: entry.chunkText,
+              embedding: chunkEmb.vectors![idx],
+            }))
+          );
+        }
+      }
     } else {
       embedError = embRes.error || "Không thể tạo vector embedding.";
       rateLimited = Boolean(embRes.rateLimited);
@@ -750,6 +1007,7 @@ export async function syncDriveEmbeddingsIndex(
     totalFiles: files.length,
     alreadyIndexed,
     newlyIndexed,
+    chunksIndexed,
     remaining: Math.max(0, missingFiles.length - newlyIndexed),
     embedModel: embedModelKey,
     ...(rateLimited ? { rateLimited: true } : {}),
@@ -1515,6 +1773,29 @@ export async function inspectSingleFileForAgent(params: {
       supabaseStore
         .updateContentExcerpt(userEmail, embedModelKey, file.id, text)
         .catch(() => {});
+      if (estimateTokenCount(text) > DEFAULT_CHUNK_MAX_TOKENS) {
+        const chunks = buildFileChunksForEmbedding(file, text);
+        if (chunks.length > 1) {
+          computeEmbeddings(chunks, cfg, "RETRIEVAL_DOCUMENT")
+            .then((vecs) => {
+              if (!vecs || vecs.length !== chunks.length) return;
+              return supabaseStore.upsertDriveChunks(
+                userEmail,
+                embedModelKey,
+                chunks.map((chunkText, chunkIndex) => ({
+                  fileId: file.id,
+                  chunkIndex,
+                  modifiedTime: file.modifiedTime,
+                  mimeType: file.mimeType,
+                  trashed: file.trashed,
+                  chunkText,
+                  embedding: vecs[chunkIndex],
+                }))
+              );
+            })
+            .catch(() => {});
+        }
+      }
     }
     return { content: text.slice(0, 12000), source: "text-content" };
   }

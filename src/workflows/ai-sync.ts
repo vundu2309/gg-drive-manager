@@ -56,7 +56,10 @@ async function stepSyncMetadataBatch(
     };
   }
 
-  const stats = await syncDriveEmbeddingsIndex(userEmail, files, 80);
+  const stats = await syncDriveEmbeddingsIndex(userEmail, files, 80, {
+    contentLoader: (item) =>
+      driveService.readFileContentForAi(item, { userEmail, maxChars: 40_000 }),
+  });
 
   const doneCount = Math.max(0, stats.totalFiles - stats.remaining);
   const pct =

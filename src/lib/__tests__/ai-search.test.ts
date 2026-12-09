@@ -3,9 +3,12 @@ import type { DriveItem } from "@/types/drive";
 import {
   AiNotConfiguredError,
   analyzeQuery,
+  buildFileChunksForEmbedding,
   buildMediaCaptionPrompt,
   buildRerankDocumentText,
+  chunkDocumentText,
   clearQueryAnalysisCache,
+  estimateTokenCount,
   extractQueryConstraints,
   rrfFuse,
   runRealAiSearch,
@@ -829,5 +832,104 @@ describe("runRealAiSearch", () => {
     expect(prompt).toContain("chữ");
     expect(prompt).toContain("Từ khóa (VN/EN)");
     expect(prompt).toContain("tiếng Việt và tiếng Anh");
+  });
+
+  it("chunkDocumentText splits long documents into 300-500 token chunks and merges back by max similarity", async () => {
+    // Build a ~1200-token document where the target keyword appears only near the very end
+    const fillerSentence =
+      "Báo cáo hoạt động định kỳ của phòng kỹ thuật về hạ tầng máy chủ và kế hoạch bảo trì hệ thống.";
+    const longBody = [
+      ...Array.from({ length: 42 }, () => fillerSentence),
+      "Điều khoản đặc biệt về phạt vi phạm bảo mật dữ liệu khách hàng là 500 triệu đồng.",
+      ...Array.from({ length: 8 }, () => fillerSentence),
+    ].join(" ");
+
+    const chunks = chunkDocumentText(longBody);
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+    for (const chunk of chunks.slice(0, -1)) {
+      const tokens = estimateTokenCount(chunk);
+      expect(tokens).toBeGreaterThanOrEqual(250);
+      expect(tokens).toBeLessThanOrEqual(520);
+    }
+
+    const longFile: DriveItem = {
+      id: "doc-long",
+      name: "HopDongDai.txt",
+      mimeType: "text/plain",
+      isFolder: false,
+      size: 12000,
+      modifiedTime: "2026-12-05T10:00:00.000Z",
+      createdTime: "2026-12-05T10:00:00.000Z",
+      parents: ["PhapLy"],
+      starred: false,
+      trashed: false,
+      previewContent: longBody,
+    };
+
+    const distractorFile: DriveItem = {
+      id: "doc-short",
+      name: "GhiChuNgan.txt",
+      mimeType: "text/plain",
+      isFolder: false,
+      size: 512,
+      modifiedTime: "2026-12-05T10:00:00.000Z",
+      createdTime: "2026-12-05T10:00:00.000Z",
+      parents: ["root"],
+      starred: false,
+      trashed: false,
+      previewContent: "Ghi chú mua sắm văn phòng phẩm hàng tháng.",
+    };
+
+    const contextualChunks = buildFileChunksForEmbedding(longFile);
+    expect(contextualChunks.length).toBe(chunks.length);
+    expect(contextualChunks[0]).toContain("HopDongDai.txt");
+    expect(contextualChunks[0]).toContain("[Đoạn 1/");
+
+    vi.spyOn(aiConfig, "getResolvedAiConfig").mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-2.0-flash",
+      openAiApiKey: "",
+      openAiBaseUrl: "https://api.openai.com/v1",
+      openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-3-lite",
+      useVoyageRerank: false,
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        const body = JSON.parse(String(init?.body || "{}")) as {
+          requests: Array<{ content: { parts: Array<{ text: string }> } }>;
+        };
+        return new Response(
+          JSON.stringify({
+            embeddings: body.requests.map((req) => {
+              const t = req.content.parts[0].text.toLowerCase();
+              // Only the chunk containing "500 triệu" aligns with the query vector [1, 0]
+              if (t.includes("500 triệu") || t.includes("phạt vi phạm")) {
+                return { values: [0.98, 0.02] };
+              }
+              return { values: [0.05, 0.95] };
+            }),
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const res = await searchDriveForAgent({
+      query: "phạt vi phạm 500 triệu",
+      files: [distractorFile, longFile],
+      limit: 5,
+    });
+
+    expect(res.items[0].id).toBe("doc-long");
   });
 });
