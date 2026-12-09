@@ -504,21 +504,21 @@ export function AiAssistantPanel({
     <aside className="animate-drawer-enter flex h-full w-full shrink-0 flex-col bg-white lg:w-[390px] lg:border-l lg:border-[#E7E6E2]">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[#E7E6E2] px-4 py-3.5">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
             <Sparkles className="h-4 w-4" />
           </div>
-          <div className="min-w-0">
-            <h2 className="text-[14px] font-semibold text-[#18181B]">
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-[14px] font-semibold text-[#18181B]">
               Trợ lý AI Agent
             </h2>
             <button
               type="button"
               onClick={onOpenAiSettings}
-              className="mt-0.5 flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[#71717A] transition-colors hover:text-[#18181B]"
+              className="mt-0.5 flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 text-[11.5px] text-[#71717A] transition-colors hover:text-[#18181B]"
             >
               <span
-                className={`h-1.5 w-1.5 rounded-full ${
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                   aiConfig?.configured ? "bg-emerald-500" : "bg-amber-400"
                 }`}
               />
@@ -527,7 +527,7 @@ export function AiAssistantPanel({
           </div>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {mode === "google" && aiConfig?.configured && isAdmin && (
             <button
               type="button"
@@ -763,17 +763,17 @@ export function AiAssistantPanel({
 
             // Show ONLY files that the LLM actually confirmed in its text answer (eliminates unverified raw candidates!)
             // Also check currentFiles as fallback for non-tool models (e.g. Ollama qwen2.5vl) so clickable file cards still render!
+            const hasToolCandidates = allCandidateFiles.length > 0;
             const lookupPool: Array<
               DriveItem & { similarity?: number; cachedExcerpt?: string }
-            > =
-              allCandidateFiles.length > 0 ? allCandidateFiles : currentFiles;
+            > = hasToolCandidates ? allCandidateFiles : currentFiles;
             const citedFiles = lookupPool.filter((f) => {
               const lowerName = f.name.toLowerCase();
+              if (fullAssistantText.includes(lowerName)) return true;
+              // Only allow stem matching when candidates came from actual tool results (prevents "images.jpeg" matching "Google Images")
+              if (!hasToolCandidates) return false;
               const stem = lowerName.replace(/\.[^.]+$/, "");
-              return (
-                fullAssistantText.includes(lowerName) ||
-                (stem.length >= 4 && fullAssistantText.includes(stem))
-              );
+              return stem.length >= 6 && fullAssistantText.includes(stem);
             });
 
             const finalVerifiedFiles =

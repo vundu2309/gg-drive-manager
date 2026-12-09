@@ -388,7 +388,7 @@ export async function POST(request: NextRequest) {
             const inferredSort: "relevance" | "oldest" | "newest" | "largest" | "smallest" =
               sortSignals[0]?.sort ?? "relevance";
 
-            const searchRes = await searchDriveForAgent({
+            let searchRes = await searchDriveForAgent({
               query: effectiveQuery,
               files: allFiles,
               userEmail,
@@ -396,6 +396,23 @@ export async function POST(request: NextRequest) {
               sortBy: inferredSort,
               limit: 8,
             });
+            let fellBackFromTypeFilter = false;
+            // If user asked for "hình ảnh ..." (image) and Drive has 0 matching images (e.g. content is in videos),
+            // broaden to all media types so we don't miss matching videos
+            if (searchRes.items.length === 0 && inferredType !== "all") {
+              const broadRes = await searchDriveForAgent({
+                query: effectiveQuery,
+                files: allFiles,
+                userEmail,
+                fileType: "all",
+                sortBy: inferredSort,
+                limit: 8,
+              });
+              if (broadRes.items.length > 0) {
+                searchRes = broadRes;
+                fellBackFromTypeFilter = true;
+              }
+            }
             // On-the-fly visual verification for top uncaptioned image/video candidates using Ollama Vision (qwen2.5vl:7b)
             // so the LLM actually SEES the top matching images instead of saying "not found" blindly!
             const enrichedItems = [...searchRes.items];
@@ -461,7 +478,12 @@ export async function POST(request: NextRequest) {
                   : ` — Mô tả: (Chưa có mô tả nội dung — KHÔNG tự đoán hay lấy mô tả của tệp khác)`;
                 return `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, ngày: ${f.modifiedTime.slice(0, 10)}, độ khớp: ${f.similarity ?? 0}%)${descPart}`;
               });
-              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp, ${sortNote})]\n${lines.join("\n")}`;
+              const typeNote = fellBackFromTypeFilter
+                ? ` — Lưu ý: Không tìm thấy tệp loại "${inferredType}", dưới đây là các tệp loại khác có nội dung khớp trong Google Drive`
+                : "";
+              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp, ${sortNote}${typeNote})]\n${lines.join("\n")}`;
+            } else {
+              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp): KHÔNG TÌM THẤY tệp nào khớp với yêu cầu này trong Google Drive của người dùng. Hãy thông báo rõ ràng rằng hiện không tìm thấy tệp phù hợp trong kho Drive, TUYỆT ĐỐI KHÔNG hướng dẫn tìm kiếm trên Google Images hay bất kỳ trang web bên ngoài nào.]`;
             }
           }
         } catch {
@@ -509,6 +531,7 @@ Quy tắc bắt buộc khi trả lời về tệp:
 - CHỈ liệt kê tệp nào có tên hoặc mô tả THỰC SỰ KHỚP ĐÚNG chủ đề người dùng hỏi. Nếu các tệp ứng viên KHÔNG đúng chủ đề (ví dụ hỏi con cừu nhưng ứng viên chỉ quay bể cá), HÃY TRẢ LỜI RÕ LÀ KHÔNG TÌM THẤY — TUYỆT ĐỐI KHÔNG đưa tệp sai chủ đề!
 - Khi có tệp khớp, hãy viết một câu trả lời ngắn gọn, tự nhiên (có kèm tên tệp chính xác, ví dụ \`s-l1200.png\`, và tóm tắt ngắn nội dung của tệp đó) để người dùng dễ hiểu và giao diện tự hiển thị thẻ mở tệp bên dưới.
 - TUYỆT ĐỐI KHÔNG tự bịa nội dung hoặc sao chép mô tả của tệp này gán sang tệp khác. Nếu tệp ghi \`Chưa có mô tả nội dung\`, hãy nói rõ là tệp đó chưa được phân tích mô tả (không dùng mô tả của tệp khác trong hội thoại hay danh sách).
+- TUYỆT ĐỐI KHÔNG hướng dẫn người dùng ra Google Images, Google Search hay bất kỳ trang web bên ngoài nào — bạn CHỈ tìm kiếm và trả lời dựa trên dữ liệu tệp trong kho Google Drive của người dùng.
 - KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
