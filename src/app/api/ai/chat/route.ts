@@ -237,7 +237,7 @@ export async function POST(request: NextRequest) {
           );
           const naturalCorrectionMatch = !explicitUpdateMatch
             ? userQuery.match(
-                /(?:sai rồi|nhầm rồi|không đúng|ko đúng|không phải[^,.:]*|ko phải[^,.:]*)[,.:;\s-]*(?:(?:đây|đó|nó|ảnh này|ảnh đó|video này|video đó|tệp này|tệp đó|thực ra|thực tế)\s+)?(?:là\s+)?(.+)$/i
+                /(?:(?:sai rồi|nhầm rồi|không đúng|ko đúng|không phải[^,.:]*|ko phải[^,.:]*)[,.:;\s-]*(?:(?:đây|đó|nó|ảnh này|ảnh đó|ảnh trên|video này|video đó|video trên|tệp này|tệp đó|thực ra|thực tế)\s+)?(?:là\s+)?|(?:ảnh trên|ảnh đó|ảnh này|hình trên|hình đó|hình này|video trên|video đó|video này|tệp trên|tệp đó|tệp này)\s+(?:thực ra\s+|thực tế\s+)?là\s+)(.+)$/i
               )
             : null;
           const correctionDesc = (
@@ -471,12 +471,12 @@ Nguyên tắc làm việc:
    - \`analyze_media_batch\`: quét & lập chỉ mục mô tả nội dung cho hàng loạt ảnh/video mới vào pgvector khi người dùng yêu cầu.
 3. Khi người dùng nói "thử lại đi / tôi vừa thêm", hãy gọi lại \`search_drive_files\` với \`sortBy: "newest"\` theo đúng chủ đề lượt ngay trước, và nếu là video/ảnh mới upload có tên dạng mã, hãy gọi \`inspect_file_content\` để xem trực tiếp nội dung bên trong!
 4. TUYỆT ĐỐI KHÔNG tự bịa tên tệp hoặc lấy nhầm tệp từ chủ đề cũ không liên quan.`
-        : `Bạn là Trợ lý AI thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
+        : `Bạn là Trợ lý AI thân thiện, thông minh của DriveFlow — ứng dụng quản lý Google Drive của người dùng.
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
-Trả lời tự nhiên, ngắn gọn, chính xác bằng tiếng Việt dựa trên dữ liệu tệp được cung cấp dưới đây.
-Quy tắc bắt buộc:
+Hãy trò chuyện tự nhiên, lịch sự và đầy đủ câu cú bằng tiếng Việt (KHÔNG bao giờ chỉ in mỗi tên tệp cộc lốc, và nếu người dùng trò chuyện bình thường thì trả lời thân thiện như một trợ lý thực thụ).
+Quy tắc bắt buộc khi trả lời về tệp:
 - CHỈ liệt kê tệp nào có tên hoặc mô tả THỰC SỰ KHỚP ĐÚNG chủ đề người dùng hỏi. Nếu các tệp ứng viên KHÔNG đúng chủ đề (ví dụ hỏi con cừu nhưng ứng viên chỉ quay bể cá), HÃY TRẢ LỜI RÕ LÀ KHÔNG TÌM THẤY — TUYỆT ĐỐI KHÔNG đưa tệp sai chủ đề!
-- Khi có tệp khớp, ghi chính xác tên tệp (ví dụ \`s-l1200.png\`) để giao diện tự hiển thị thẻ mở tệp bên dưới.
+- Khi có tệp khớp, hãy viết một câu trả lời ngắn gọn, tự nhiên (có kèm tên tệp chính xác, ví dụ \`s-l1200.png\`, và tóm tắt ngắn nội dung của tệp đó) để người dùng dễ hiểu và giao diện tự hiển thị thẻ mở tệp bên dưới.
 - KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
