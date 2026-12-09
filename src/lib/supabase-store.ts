@@ -16,6 +16,35 @@ export interface PersistedAiTurn {
   createdAt: string;
 }
 
+export interface StoredGoogleTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiryDate?: number;
+}
+
+export type AiSyncJobStatus =
+  | "idle"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface AiSyncJobRecord {
+  userEmail: string;
+  runId: string | null;
+  status: AiSyncJobStatus;
+  stage: string;
+  percent: number;
+  message: string;
+  totalFiles: number;
+  syncedFiles: number;
+  totalMedia: number;
+  analyzedMedia: number;
+  error: string | null;
+  startedAt: string;
+  updatedAt: string;
+}
+
 let cachedClient: SupabaseClient | null = null;
 
 function getSupabaseServerKey(): string {
@@ -394,5 +423,127 @@ export const supabaseStore = {
       .eq("user_email", normalizeEmail(email))
       .eq("file_id", fileId)
       .eq("embed_model", embedModel);
+  },
+
+  async saveGoogleTokens(
+    email: string,
+    tokens: StoredGoogleTokens
+  ): Promise<boolean> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !tokens.accessToken) return false;
+
+    const normalized = normalizeEmail(email);
+    // Preserve an existing refreshToken if the new payload doesn't include one
+    let merged: StoredGoogleTokens = { ...tokens };
+    if (!merged.refreshToken) {
+      const existing = await this.getGoogleTokens(normalized);
+      if (existing?.refreshToken) {
+        merged = { ...merged, refreshToken: existing.refreshToken };
+      }
+    }
+
+    const encrypted = encryptJson(merged);
+    const { error } = await db.from("account_settings").upsert(
+      {
+        user_email: normalized,
+        google_tokens_encrypted: encrypted,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_email" }
+    );
+    if (error) {
+      console.error("Supabase saveGoogleTokens error:", error);
+      return false;
+    }
+    return true;
+  },
+
+  async getGoogleTokens(email: string): Promise<StoredGoogleTokens | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !email) return null;
+
+    const { data, error } = await db
+      .from("account_settings")
+      .select("google_tokens_encrypted")
+      .eq("user_email", normalizeEmail(email))
+      .maybeSingle();
+
+    if (error || !data?.google_tokens_encrypted) return null;
+    return decryptJson<StoredGoogleTokens>(String(data.google_tokens_encrypted));
+  },
+
+  async getAiSyncJob(email: string): Promise<AiSyncJobRecord | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !email) return null;
+
+    const { data, error } = await db
+      .from("ai_sync_jobs")
+      .select("*")
+      .eq("user_email", normalizeEmail(email))
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return {
+      userEmail: String(data.user_email),
+      runId: data.run_id ? String(data.run_id) : null,
+      status: (data.status || "idle") as AiSyncJobStatus,
+      stage: String(data.stage || "idle"),
+      percent: Number(data.percent || 0),
+      message: String(data.message || ""),
+      totalFiles: Number(data.total_files || 0),
+      syncedFiles: Number(data.synced_files || 0),
+      totalMedia: Number(data.total_media || 0),
+      analyzedMedia: Number(data.analyzed_media || 0),
+      error: data.error ? String(data.error) : null,
+      startedAt: String(data.started_at || new Date().toISOString()),
+      updatedAt: String(data.updated_at || new Date().toISOString()),
+    };
+  },
+
+  async upsertAiSyncJob(
+    email: string,
+    patch: Partial<{
+      runId: string | null;
+      status: AiSyncJobStatus;
+      stage: string;
+      percent: number;
+      message: string;
+      totalFiles: number;
+      syncedFiles: number;
+      totalMedia: number;
+      analyzedMedia: number;
+      error: string | null;
+      startedAt: string;
+    }>
+  ): Promise<boolean> {
+    const db = getSupabaseAdmin();
+    if (!db || !email) return false;
+
+    const row: Record<string, unknown> = {
+      user_email: normalizeEmail(email),
+      updated_at: new Date().toISOString(),
+    };
+    if (patch.runId !== undefined) row.run_id = patch.runId;
+    if (patch.status !== undefined) row.status = patch.status;
+    if (patch.stage !== undefined) row.stage = patch.stage;
+    if (patch.percent !== undefined) {
+      row.percent = Math.max(0, Math.min(100, Math.round(patch.percent)));
+    }
+    if (patch.message !== undefined) row.message = patch.message;
+    if (patch.totalFiles !== undefined) row.total_files = patch.totalFiles;
+    if (patch.syncedFiles !== undefined) row.synced_files = patch.syncedFiles;
+    if (patch.totalMedia !== undefined) row.total_media = patch.totalMedia;
+    if (patch.analyzedMedia !== undefined) row.analyzed_media = patch.analyzedMedia;
+    if (patch.error !== undefined) row.error = patch.error;
+    if (patch.startedAt !== undefined) row.started_at = patch.startedAt;
+
+    const { error } = await db
+      .from("ai_sync_jobs")
+      .upsert(row, { onConflict: "user_email" });
+    if (error) {
+      console.error("Supabase upsertAiSyncJob error:", error);
+      return false;
+    }
+    return true;
   },
 };

@@ -28,9 +28,10 @@ async function hasValidSession(request: NextRequest): Promise<boolean> {
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Allow Next.js internals, static files, and all auth endpoints
+  // Allow Next.js internals, Workflow SDK internal callbacks, static files, and all auth endpoints
   if (
     pathname.startsWith("/_next") ||
+    pathname.startsWith("/.well-known/workflow") ||
     pathname.startsWith("/api/auth") ||
     pathname === "/favicon.ico" ||
     /\.(svg|png|jpg|jpeg|gif|webp|ico|css|js|map)$/.test(pathname)
@@ -63,5 +64,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|.well-known/workflow/).*)"],
 };

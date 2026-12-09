@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { google } from "googleapis";
 import { getOAuth2Client, setGoogleSession } from "@/lib/auth";
+import { supabaseStore } from "@/lib/supabase-store";
 
 export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
@@ -25,16 +26,27 @@ export async function GET(request: NextRequest) {
     const oauth2 = google.oauth2({ version: "v2", auth: oauth2Client });
     const profileRes = await oauth2.userinfo.get();
 
+    const email = profileRes.data.email || "";
     await setGoogleSession({
       accessToken: tokens.access_token,
       refreshToken: tokens.refresh_token || undefined,
       expiryDate: tokens.expiry_date || undefined,
       user: {
         name: profileRes.data.name || "Google User",
-        email: profileRes.data.email || "",
+        email,
         picture: profileRes.data.picture || undefined,
       },
     });
+
+    if (email && supabaseStore.isConfigured()) {
+      await supabaseStore
+        .saveGoogleTokens(email, {
+          accessToken: tokens.access_token,
+          refreshToken: tokens.refresh_token || undefined,
+          expiryDate: tokens.expiry_date || undefined,
+        })
+        .catch(() => {});
+    }
 
     return NextResponse.redirect(`${origin}/?connected=1`);
   } catch (err) {

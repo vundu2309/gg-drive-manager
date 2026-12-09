@@ -2,6 +2,7 @@ import { Readable } from "stream";
 import { google, drive_v3 } from "googleapis";
 import {
   getAuthenticatedOAuthClient,
+  getAuthenticatedOAuthClientForUser,
   getStoredGoogleSession,
 } from "@/lib/auth";
 import { demoStore, FOLDER_MIME_TYPE } from "@/lib/demo-store";
@@ -58,17 +59,21 @@ function mapGoogleFile(f: drive_v3.Schema$File): DriveItem {
   };
 }
 
-async function getDriveClient(): Promise<drive_v3.Drive | null> {
-  const auth = await getAuthenticatedOAuthClient();
+async function getDriveClient(userEmail?: string): Promise<drive_v3.Drive | null> {
+  const auth = userEmail
+    ? await getAuthenticatedOAuthClientForUser(userEmail)
+    : await getAuthenticatedOAuthClient();
   if (!auth) return null;
   return google.drive({ version: "v3", auth });
 }
 
-async function getDriveClientWithToken(): Promise<{
+async function getDriveClientWithToken(userEmail?: string): Promise<{
   drive: drive_v3.Drive;
   accessToken?: string;
 } | null> {
-  const auth = await getAuthenticatedOAuthClient();
+  const auth = userEmail
+    ? await getAuthenticatedOAuthClientForUser(userEmail)
+    : await getAuthenticatedOAuthClient();
   if (!auth) return null;
   const accessToken =
     typeof auth.credentials.access_token === "string"
@@ -281,13 +286,16 @@ export const driveService = {
 
   async getSearchableFiles(
     includeTrash = false,
-    options?: { bypassCache?: boolean }
+    options?: { bypassCache?: boolean; userEmail?: string }
   ): Promise<DriveItem[]> {
-    const drive = await getDriveClient();
-    if (!drive) return demoStore.getAllFiles(includeTrash);
+    const drive = await getDriveClient(options?.userEmail);
+    if (!drive) {
+      if (options?.userEmail) return [];
+      return demoStore.getAllFiles(includeTrash);
+    }
 
-    const session = await getStoredGoogleSession();
-    const userEmail = session?.user?.email;
+    const userEmail =
+      options?.userEmail || (await getStoredGoogleSession())?.user?.email;
     const cacheKey = userEmail ? `${userEmail}:${includeTrash}` : null;
 
     if (cacheKey && !options?.bypassCache) {
@@ -521,7 +529,7 @@ export const driveService = {
 
   async readMediaForAi(
     item: DriveItem,
-    options?: { preferVideoThumbnail?: boolean }
+    options?: { preferVideoThumbnail?: boolean; userEmail?: string }
   ): Promise<{
     mimeType: string;
     base64: string;
@@ -541,7 +549,7 @@ export const driveService = {
         }
       }
 
-      const ctx = await getDriveClientWithToken();
+      const ctx = await getDriveClientWithToken(options?.userEmail);
       if (!ctx) return null;
       const { drive, accessToken } = ctx;
 
@@ -575,7 +583,7 @@ export const driveService = {
 
     // 2. Videos: <= 15 MB send full video to Gemini; > 15 MB send thumbnail
     if (mime.startsWith("video/")) {
-      const ctx = await getDriveClientWithToken();
+      const ctx = await getDriveClientWithToken(options?.userEmail);
       if (!ctx) return null;
       const { drive, accessToken } = ctx;
 

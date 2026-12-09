@@ -247,7 +247,7 @@ export function AiAssistantPanel({
   const [collapsedReasoningIds, setCollapsedReasoningIds] = useState<Record<string, boolean>>({});
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
-  const stopSyncRef = useRef(false);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastExternalIdRef = useRef<number>(0);
@@ -314,199 +314,150 @@ export function AiAssistantPanel({
     }
   }, [open]);
 
+  function stopPollingSyncJob() {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }
+
+  function applySyncJobState(job: {
+    status?: string;
+    percent?: number;
+    message?: string;
+    error?: string | null;
+  }) {
+    if (typeof job.percent === "number") {
+      setSyncProgress(job.percent);
+    }
+    if (job.status === "running") {
+      setSyncingAi(true);
+      setSyncNotice(
+        `${job.message || "Đang đồng bộ AI trên server..."} (Đóng tab vẫn chạy nền)`
+      );
+      return true;
+    }
+    stopPollingSyncJob();
+    setSyncingAi(false);
+    if (job.status === "completed") {
+      setSyncProgress(100);
+      setSyncNotice(job.message || "Hoàn tất đồng bộ AI trên server.");
+    } else if (job.status === "cancelled") {
+      setSyncNotice(
+        job.message || "Đã dừng đồng bộ nền (tiến độ đã lưu vào Supabase)."
+      );
+    } else if (job.status === "failed") {
+      setSyncNotice(
+        job.error || job.message || "Đồng bộ nền trên server gặp lỗi."
+      );
+    }
+    return false;
+  }
+
+  function startPollingSyncJob() {
+    stopPollingSyncJob();
+    pollTimerRef.current = setInterval(async () => {
+      try {
+        const res = await fetch("/api/ai/sync-job");
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          job?: {
+            status?: string;
+            percent?: number;
+            message?: string;
+            error?: string | null;
+          } | null;
+        };
+        if (data.job) {
+          applySyncJobState(data.job);
+        }
+      } catch {
+        // Ignore transient polling hiccups; workflow keeps running on server
+      }
+    }, 4000);
+  }
+
+  // Reattach to any active server-side durable sync workflow when panel opens or reloads
+  useEffect(() => {
+    if (mode !== "google") return;
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/ai/sync-job");
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as {
+          job?: {
+            status?: string;
+            percent?: number;
+            message?: string;
+            error?: string | null;
+          } | null;
+        };
+        if (data.job?.status === "running" && active) {
+          applySyncJobState(data.job);
+          startPollingSyncJob();
+        }
+      } catch {
+        // Ignore initial probe error
+      }
+    })();
+    return () => {
+      active = false;
+      stopPollingSyncJob();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
+
   async function handleUnifiedAiSync() {
     if (syncingAi) {
-      stopSyncRef.current = true;
+      setSyncNotice("Đang gửi lệnh dừng đồng bộ nền trên server...");
+      try {
+        await fetch("/api/ai/sync-job", { method: "DELETE" });
+      } catch {
+        // Ignore
+      }
+      stopPollingSyncJob();
+      setSyncingAi(false);
+      setSyncNotice(
+        "Đã dừng đồng bộ nền trên server (tiến độ đã lưu vào Supabase, bấm lại để chạy tiếp)."
+      );
       return;
     }
 
     setSyncingAi(true);
-    stopSyncRef.current = false;
-    setSyncProgress(0);
-    setSyncNotice("Bước 1/2 · Đang đồng bộ danh mục tệp lên pgvector...");
+    setSyncProgress(2);
+    setSyncNotice("Đang khởi động đồng bộ nền trên server (bạn có thể đóng tab)...");
 
     try {
-      // Stage 1 (0% -> 40%): Fast metadata/text vector index across all files (batches of 80)
-      let stage1Loops = 0;
-      let totalFilesCount = 0;
-      let readyFilesCount = 0;
-      while (!stopSyncRef.current && stage1Loops < 30) {
-        stage1Loops++;
-        const res = await fetch("/api/ai/sync-index", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ batchSize: 80 }),
-        });
-        const data = await res.json();
+      const res = await fetch("/api/ai/sync-job", { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as {
+        job?: {
+          status?: string;
+          percent?: number;
+          message?: string;
+          error?: string | null;
+        } | null;
+        error?: string;
+      };
 
-        if (res.status === 429 || data.rateLimited) {
-          const readySoFar = Number(data.alreadyIndexed || 0);
-          const total = Number(data.totalFiles || 0);
-          if (total > 0) {
-            setSyncProgress(Math.min(40, Math.round((readySoFar / total) * 40)));
-          }
-          for (let sec = 21; sec > 0 && !stopSyncRef.current; sec--) {
-            setSyncNotice(
-              `Bước 1/2 (${readySoFar}/${total} tệp) · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
-            );
-            await new Promise((r) => setTimeout(r, 1000));
-          }
-          continue;
-        }
-
-        if (!res.ok) {
-          setSyncNotice(data.error || "Không thể đồng bộ Vector Index.");
-          return;
-        }
-
-        readyFilesCount =
-          Number(data.alreadyIndexed || 0) + Number(data.newlyIndexed || 0);
-        totalFilesCount = Number(data.totalFiles || 0);
-        const stage1Pct =
-          totalFilesCount > 0
-            ? Math.min(40, Math.round((readyFilesCount / totalFilesCount) * 40))
-            : 40;
-        setSyncProgress(stage1Pct);
-
-        if (data.remaining === 0 || data.newlyIndexed === 0) {
-          break;
-        }
-
-        setSyncNotice(
-          `Bước 1/2 · Đồng bộ tệp: ${readyFilesCount}/${totalFilesCount} (còn ${data.remaining})...`
-        );
-      }
-
-      if (stopSyncRef.current) {
-        setSyncNotice(
-          "Đã tạm dừng đồng bộ (tiến độ đã lưu vào Supabase, bấm lại để chạy tiếp)."
-        );
+      if (!res.ok) {
+        setSyncingAi(false);
+        setSyncProgress(null);
+        setSyncNotice(data.error || "Không thể khởi động đồng bộ AI trên server.");
         return;
       }
 
-      // Stage 2 (40% -> 100%): Direct visual indexing for Images & Videos (Voyage Multimodal 3.5 / Vision)
-      setSyncProgress(40);
-      setSyncNotice("Bước 2/2 · Đang quét vector hình ảnh & video...");
-
-      let stage2Loops = 0;
-      let noProgressStreak = 0;
-      let transientErrorStreak = 0;
-      const skippedIds = new Set<string>();
-      while (!stopSyncRef.current && stage2Loops < 600) {
-        stage2Loops++;
-        let res: Response;
-        let data: Record<string, unknown>;
-        try {
-          res = await fetch("/api/ai/analyze-media", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              batchSize: 16,
-              skipFileIds: Array.from(skippedIds),
-            }),
-          });
-          data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        } catch {
-          transientErrorStreak++;
-          if (transientErrorStreak >= 5) {
-            setSyncNotice("Mất kết nối mạng liên tiếp khi quét Ảnh/Video. Bấm Đồng bộ AI để chạy tiếp.");
-            return;
-          }
-          for (let sec = 8; sec > 0 && !stopSyncRef.current; sec--) {
-            setSyncNotice(`Lỗi kết nối tạm thời, tự thử lại sau ${sec}s...`);
-            await new Promise((r) => setTimeout(r, 1000));
-          }
-          continue;
+      if (data.job) {
+        const stillRunning = applySyncJobState(data.job);
+        if (stillRunning) {
+          startPollingSyncJob();
         }
-
-        if (
-          res.status === 429 ||
-          res.status === 502 ||
-          res.status === 503 ||
-          res.status === 504 ||
-          Boolean(data.rateLimited)
-        ) {
-          transientErrorStreak++;
-          if (transientErrorStreak >= 12) {
-            setSyncNotice(
-              String(data.error || "API quá tải liên tục. Bấm Đồng bộ AI để chạy tiếp sau.")
-            );
-            return;
-          }
-          const doneSoFar = Number(data.alreadyCaptioned || 0);
-          const totalMedia = Number(data.totalMedia || 0);
-          if (totalMedia > 0) {
-            setSyncProgress(
-              40 + Math.min(60, Math.round((doneSoFar / totalMedia) * 60))
-            );
-          }
-          const waitSecs = res.status === 429 ? 21 : 8;
-          for (let sec = waitSecs; sec > 0 && !stopSyncRef.current; sec--) {
-            setSyncNotice(
-              `Bước 2/2 (${doneSoFar}/${totalMedia} ảnh/video) · ${res.status === 429 ? "API giới hạn tốc độ" : `Server tạm bận (${res.status})`}, tự chạy tiếp sau ${sec}s...`
-            );
-            await new Promise((r) => setTimeout(r, 1000));
-          }
-          continue;
-        }
-
-        transientErrorStreak = 0;
-
-        if (!res.ok) {
-          setSyncNotice(
-            String(data.error || "Không thể quét nội dung Ảnh/Video.")
-          );
-          return;
-        }
-
-        if (Array.isArray(data.processedIds)) {
-          for (const id of data.processedIds) {
-            if (typeof id === "string") skippedIds.add(id);
-          }
-        }
-
-        const analyzedNow = Number(data.analyzedNow || 0);
-        if (analyzedNow === 0) {
-          noProgressStreak++;
-        } else {
-          noProgressStreak = 0;
-        }
-
-        const doneCount = Number(data.alreadyCaptioned || 0) + analyzedNow;
-        const totalMedia = Number(data.totalMedia || 0);
-        const totalPct =
-          totalMedia > 0
-            ? 40 + Math.min(60, Math.round((doneCount / totalMedia) * 60))
-            : 100;
-        setSyncProgress(totalPct);
-
-        const engineLabel =
-          data.mode === "voyage-multimodal"
-            ? "Voyage Multimodal 3.5"
-            : "AI Vision/Video";
-
-        if (data.remaining === 0 || noProgressStreak >= 2) {
-          setSyncProgress(data.remaining === 0 ? 100 : totalPct);
-          setSyncNotice(
-            `Hoàn tất (${engineLabel}): ${readyFilesCount}/${totalFilesCount} tệp & ${doneCount}/${totalMedia} ảnh/video đã sẵn sàng trong pgvector.`
-          );
-          break;
-        }
-
-        setSyncNotice(
-          `Bước 2/2 (${engineLabel}): ${doneCount}/${totalMedia} ảnh/video (còn ${data.remaining})...`
-        );
-      }
-
-      if (stopSyncRef.current) {
-        setSyncNotice(
-          "Đã tạm dừng đồng bộ (tiến độ đã lưu vào Supabase, bấm lại để chạy tiếp)."
-        );
+      } else {
+        startPollingSyncJob();
       }
     } catch {
-      setSyncNotice("Lỗi kết nối khi đồng bộ AI Vector Index.");
-    } finally {
       setSyncingAi(false);
+      setSyncNotice("Lỗi kết nối khi khởi động đồng bộ AI trên server.");
     }
   }
 
