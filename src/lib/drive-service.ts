@@ -307,7 +307,7 @@ export const driveService = {
 
     const allFiles: DriveItem[] = [];
     let pageToken: string | undefined;
-    const MAX_PAGES = 5; // Up to 1,000 files across the entire Drive
+    const MAX_PAGES = 20; // Up to 20,000 files across the entire Drive (1,000/page)
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const res: {
@@ -319,7 +319,7 @@ export const driveService = {
         q: includeTrash ? undefined : "trashed = false",
         fields: `nextPageToken, files(${DRIVE_FIELDS})`,
         orderBy: "modifiedTime desc",
-        pageSize: 200,
+        pageSize: 1000,
         pageToken,
         supportsAllDrives: true,
         includeItemsFromAllDrives: true,
