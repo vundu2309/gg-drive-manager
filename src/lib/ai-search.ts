@@ -1741,7 +1741,26 @@ export async function searchDriveForAgent(params: {
   }
 
   const clampedLimit = Math.max(1, Math.min(limit, 50));
-  const top = filtered.slice(0, clampedLimit).map(({ file, similarity }) => ({
+  const topSlice = filtered.slice(0, clampedLimit);
+
+  // Hydrate any missing cached excerpts for the final top-K results (important when
+  // sortBy is oldest/largest/smallest and selected files sit beyond the initial 250-file window)
+  if (userEmail && supabaseStore.isConfigured() && topSlice.length > 0) {
+    const missingIds = topSlice
+      .map((e) => e.file.id)
+      .filter((id) => !cachedExcerpts.has(id));
+    if (missingIds.length > 0) {
+      const extra = await supabaseStore.getExistingExcerptsMap(
+        userEmail,
+        missingIds
+      );
+      for (const [id, text] of extra.entries()) {
+        cachedExcerpts.set(id, text);
+      }
+    }
+  }
+
+  const top = topSlice.map(({ file, similarity }) => ({
     ...file,
     previewContent: undefined,
     similarity: usedEmbeddings ? Math.round(similarity * 100) : undefined,
