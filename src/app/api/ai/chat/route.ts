@@ -192,10 +192,10 @@ export async function POST(request: NextRequest) {
       activeModelName = cfg.ollamaModel;
     }
 
-    const supportsToolCalling =
-      cfg.provider !== "ollama"
-        ? true
-        : await checkOllamaSupportsTools(cfg.ollamaBaseUrl, cfg.ollamaModel);
+    // Local Ollama models (especially 7B / vision / abliterated variants) are unreliable at native JSON tool calling
+    // and often roleplay "Hãy đợi một chút..." instead of emitting tool calls.
+    // Always use deterministic server-side RAG + direct inspection for Ollama so every turn gets real Drive data!
+    const supportsToolCalling = cfg.provider !== "ollama";
 
     // Lazily cached Drive file list for this single agent request
     let cachedDriveFiles: DriveItem[] | null = null;
