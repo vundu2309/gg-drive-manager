@@ -1,6 +1,9 @@
 import { Readable } from "stream";
 import { google, drive_v3 } from "googleapis";
-import { getAuthenticatedOAuthClient } from "@/lib/auth";
+import {
+  getAuthenticatedOAuthClient,
+  getStoredGoogleSession,
+} from "@/lib/auth";
 import { demoStore, FOLDER_MIME_TYPE } from "@/lib/demo-store";
 import type {
   BreadcrumbItem,
@@ -13,6 +16,22 @@ import type {
 
 const DRIVE_FIELDS =
   "id, name, mimeType, size, modifiedTime, createdTime, parents, starred, trashed, webViewLink, webContentLink, thumbnailLink, owners(displayName, emailAddress, photoLink), description";
+
+const SEARCHABLE_FILES_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes on warm serverless instances
+const MAX_SEARCHABLE_CACHE_ENTRIES = 50;
+const searchableFilesCache = new Map<
+  string,
+  { files: DriveItem[]; expiresAt: number }
+>();
+
+function invalidateSearchableFilesCacheForUser(userEmail?: string) {
+  if (!userEmail) {
+    searchableFilesCache.clear();
+    return;
+  }
+  searchableFilesCache.delete(`${userEmail}:false`);
+  searchableFilesCache.delete(`${userEmail}:true`);
+}
 
 function mapGoogleFile(f: drive_v3.Schema$File): DriveItem {
   const mimeType = f.mimeType || "application/octet-stream";
@@ -260,9 +279,23 @@ export const driveService = {
     return (res.data.files || []).map(mapGoogleFile);
   },
 
-  async getSearchableFiles(includeTrash = false): Promise<DriveItem[]> {
+  async getSearchableFiles(
+    includeTrash = false,
+    options?: { bypassCache?: boolean }
+  ): Promise<DriveItem[]> {
     const drive = await getDriveClient();
     if (!drive) return demoStore.getAllFiles(includeTrash);
+
+    const session = await getStoredGoogleSession();
+    const userEmail = session?.user?.email;
+    const cacheKey = userEmail ? `${userEmail}:${includeTrash}` : null;
+
+    if (cacheKey && !options?.bypassCache) {
+      const cached = searchableFilesCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.files;
+      }
+    }
 
     const allFiles: DriveItem[] = [];
     let pageToken: string | undefined;
@@ -290,6 +323,17 @@ export const driveService = {
       if (!pageToken) break;
     }
 
+    if (cacheKey) {
+      if (searchableFilesCache.size >= MAX_SEARCHABLE_CACHE_ENTRIES) {
+        const oldestKey = searchableFilesCache.keys().next().value;
+        if (oldestKey) searchableFilesCache.delete(oldestKey);
+      }
+      searchableFilesCache.set(cacheKey, {
+        files: allFiles,
+        expiresAt: Date.now() + SEARCHABLE_FILES_CACHE_TTL_MS,
+      });
+    }
+
     return allFiles;
   },
 
@@ -305,6 +349,8 @@ export const driveService = {
       },
       fields: DRIVE_FIELDS,
     });
+    const session = await getStoredGoogleSession();
+    invalidateSearchableFilesCacheForUser(session?.user?.email);
     return mapGoogleFile(res.data);
   },
 
@@ -355,6 +401,8 @@ export const driveService = {
       },
       fields: DRIVE_FIELDS,
     });
+    const session = await getStoredGoogleSession();
+    invalidateSearchableFilesCacheForUser(session?.user?.email);
     return mapGoogleFile(res.data);
   },
 
@@ -400,6 +448,8 @@ export const driveService = {
       requestBody,
       fields: DRIVE_FIELDS,
     });
+    const session = await getStoredGoogleSession();
+    invalidateSearchableFilesCacheForUser(session?.user?.email);
     return mapGoogleFile(res.data);
   },
 
@@ -408,6 +458,8 @@ export const driveService = {
     if (!drive) return demoStore.deletePermanently(id);
 
     await drive.files.delete({ fileId: id });
+    const session = await getStoredGoogleSession();
+    invalidateSearchableFilesCacheForUser(session?.user?.email);
     return true;
   },
 
