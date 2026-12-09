@@ -10,6 +10,7 @@ import {
   clearQueryAnalysisCache,
   estimateTokenCount,
   extractQueryConstraints,
+  mergeDetailedExcerpt,
   rrfFuse,
   runRealAiSearch,
   searchDriveForAgent,
@@ -931,5 +932,25 @@ describe("runRealAiSearch", () => {
     });
 
     expect(res.items[0].id).toBe("doc-long");
+  });
+
+  it("mergeDetailedExcerpt appends targeted follow-up details while preserving base description, and overwrites only on explicit rescan", () => {
+    const base =
+      "A white cat with grey spots sitting on a wooden desk.\nKeywords (VN/EN): mèo trắng, white cat, desk";
+
+    const appended = mergeDetailedExcerpt(
+      base,
+      "Chú mèo đang đội một chiếc mũ len màu đỏ.",
+      { question: "mèo đang đội gì trên đầu?" }
+    );
+    expect(appended).toContain(base);
+    expect(appended).toContain("[Chi tiết bổ sung]: Chú mèo đang đội một chiếc mũ len màu đỏ.");
+
+    const rescanned = mergeDetailedExcerpt(
+      base,
+      "Fresh full description of the image.",
+      { question: "quét lại ảnh này từ đầu" }
+    );
+    expect(rescanned).toBe("Fresh full description of the image.");
   });
 });

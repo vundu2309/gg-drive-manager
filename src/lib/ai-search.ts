@@ -1775,6 +1775,60 @@ export async function searchDriveForAgent(params: {
   };
 }
 
+const EXCERPT_DETAIL_MARKER = "\n[Chi tiết bổ sung]: ";
+const MAX_MERGED_EXCERPT_CHARS = 2500;
+
+/**
+ * Merges a targeted detailed Q&A answer into an existing base description instead of overwriting it,
+ * preserving the original summary + VN/EN keywords. Only overwrites when there is no base description
+ * or the user explicitly asks to re-scan from scratch.
+ */
+export function mergeDetailedExcerpt(
+  existing: string | undefined,
+  newCaption: string,
+  options: { question?: string; forceOverwrite?: boolean } = {}
+): string {
+  const cleanNew = newCaption.trim();
+  if (!cleanNew) return existing?.trim() || "";
+
+  const cleanExisting = existing?.trim() || "";
+  const wantsFreshRescan = Boolean(
+    options.forceOverwrite ||
+      !options.question ||
+      /quét lại|quet lai|mô tả lại từ đầu|mo ta lai tu dau|re-?scan/i.test(
+        options.question
+      )
+  );
+
+  if (
+    !cleanExisting ||
+    cleanExisting.startsWith("[Voyage Multimodal") ||
+    wantsFreshRescan
+  ) {
+    return cleanNew.slice(0, MAX_MERGED_EXCERPT_CHARS);
+  }
+
+  if (cleanExisting.includes(cleanNew.slice(0, 80))) {
+    return cleanExisting;
+  }
+
+  const combined = `${cleanExisting}${EXCERPT_DETAIL_MARKER}${cleanNew}`;
+  if (combined.length <= MAX_MERGED_EXCERPT_CHARS) {
+    return combined;
+  }
+
+  // Keep base description intact (up to 1500 chars) + newest detailed note so excerpt stays bounded
+  const markerIdx = cleanExisting.indexOf(EXCERPT_DETAIL_MARKER);
+  const basePart = (
+    markerIdx >= 0 ? cleanExisting.slice(0, markerIdx) : cleanExisting
+  ).slice(0, 1500);
+  const budgetForDetail = Math.max(
+    200,
+    MAX_MERGED_EXCERPT_CHARS - basePart.length - EXCERPT_DETAIL_MARKER.length
+  );
+  return `${basePart}${EXCERPT_DETAIL_MARKER}${cleanNew.slice(0, budgetForDetail)}`;
+}
+
 /**
  * Helper for the Tool-Calling Agent: inspects a single file's real content (text/code/Docs/PDF/image/video)
  * and caches the extracted description into Supabase pgvector when available.
@@ -1825,16 +1879,19 @@ export async function inspectSingleFileForAgent(params: {
     return { content: text.slice(0, 12000), source: "text-content" };
   }
 
-  // 2. Reuse existing rich caption from Supabase unless user explicitly asked for a fresh/detailed re-analysis
-  // (prevents overwriting user-corrected descriptions and avoids redundant slow Vision calls)
-  if (!detailed && userEmail && supabaseStore.isConfigured()) {
-    const existingExcerpts = await supabaseStore.getExistingExcerptsMap(userEmail);
-    const saved = existingExcerpts.get(file.id);
-    if (saved) {
+  // 2. Fetch existing saved description (scoped to this single fileId)
+  let savedExcerpt: string | undefined;
+  if (userEmail && supabaseStore.isConfigured()) {
+    const existingExcerpts = await supabaseStore.getExistingExcerptsMap(
+      userEmail,
+      [file.id]
+    );
+    savedExcerpt = existingExcerpts.get(file.id);
+    if (!detailed && savedExcerpt) {
       return {
         content: question
-          ? `Mô tả đã lưu của tệp "${file.name}": ${saved}`
-          : saved,
+          ? `Mô tả đã lưu của tệp "${file.name}": ${savedExcerpt}`
+          : savedExcerpt,
         source: "saved-description",
       };
     }
@@ -1848,10 +1905,13 @@ export async function inspectSingleFileForAgent(params: {
       question,
     });
     if (caption) {
-      // Cache into pgvector with updated embedding so future searches find it immediately
+      // Cache into pgvector: append detailed Q&A note onto existing base description instead of wiping it
       if (userEmail && supabaseStore.isConfigured()) {
+        const mergedExcerpt = mergeDetailedExcerpt(savedExcerpt, caption, {
+          question,
+        });
         const vecs = await computeEmbeddings(
-          [buildFileDocumentText({ ...file, previewContent: caption })],
+          [buildFileDocumentText({ ...file, previewContent: mergedExcerpt })],
           cfg
         );
         if (vecs && vecs[0]?.length === EMBED_DIMENSIONS) {
@@ -1864,7 +1924,7 @@ export async function inspectSingleFileForAgent(params: {
               size: file.size,
               starred: file.starred,
               trashed: file.trashed,
-              contentExcerpt: caption,
+              contentExcerpt: mergedExcerpt,
               embedding: vecs[0],
             },
           ]);
