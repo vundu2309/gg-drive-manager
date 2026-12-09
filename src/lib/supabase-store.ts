@@ -433,13 +433,18 @@ export const supabaseStore = {
         file_id: r.fileId,
         embed_model: embedModel,
         modified_time: r.modifiedTime,
-        name: r.name,
+        name: r.name.replace(/\u0000/g, ""),
         mime_type: r.mimeType,
         size: r.size,
         starred: r.starred,
         trashed: r.trashed,
         ...(r.contentExcerpt !== undefined
-          ? { content_excerpt: r.contentExcerpt }
+          ? {
+              content_excerpt:
+                typeof r.contentExcerpt === "string"
+                  ? r.contentExcerpt.replace(/\u0000/g, "")
+                  : r.contentExcerpt,
+            }
           : {}),
         embedding: `[${r.embedding.join(",")}]`,
         updated_at: nowIso,
@@ -502,7 +507,7 @@ export const supabaseStore = {
         modified_time: r.modifiedTime,
         mime_type: r.mimeType,
         trashed: r.trashed,
-        chunk_text: r.chunkText,
+        chunk_text: r.chunkText.replace(/\u0000/g, ""),
         embedding: `[${r.embedding.join(",")}]`,
         updated_at: nowIso,
       }));

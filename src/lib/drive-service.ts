@@ -502,6 +502,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
+          .replace(/\u0000/g, "")
           .slice(0, maxChars);
       }
 
@@ -512,6 +513,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
+          .replace(/\u0000/g, "")
           .slice(0, maxChars);
       }
 
@@ -522,6 +524,7 @@ export const driveService = {
         );
         return Buffer.from(res.data as ArrayBuffer)
           .toString("utf-8")
+          .replace(/\u0000/g, "")
           .slice(0, maxChars);
       }
     } catch {
