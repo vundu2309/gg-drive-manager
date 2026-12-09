@@ -275,16 +275,37 @@ export const supabaseStore = {
 
   async getIndexedFileTimestamps(
     email: string,
-    embedModel: string
+    embedModel: string,
+    fileIds?: string[]
   ): Promise<Map<string, string>> {
     const map = new Map<string, string>();
     const db = getSupabaseAdmin();
     if (!db || !email) return map;
 
+    const normalizedEmail = normalizeEmail(email);
+    if (fileIds && fileIds.length > 0) {
+      for (let i = 0; i < fileIds.length; i += 200) {
+        const chunk = fileIds.slice(i, i + 200);
+        const { data, error } = await db
+          .from("drive_file_embeddings")
+          .select("file_id, modified_time")
+          .eq("user_email", normalizedEmail)
+          .eq("embed_model", embedModel)
+          .in("file_id", chunk)
+          .not("embedding", "is", null);
+
+        if (error || !data) continue;
+        for (const row of data) {
+          map.set(String(row.file_id), String(row.modified_time));
+        }
+      }
+      return map;
+    }
+
     const { data, error } = await db
       .from("drive_file_embeddings")
       .select("file_id, modified_time")
-      .eq("user_email", normalizeEmail(email))
+      .eq("user_email", normalizedEmail)
       .eq("embed_model", embedModel)
       .not("embedding", "is", null);
 
@@ -295,15 +316,45 @@ export const supabaseStore = {
     return map;
   },
 
-  async getExistingExcerptsMap(email: string): Promise<Map<string, string>> {
+  async getExistingExcerptsMap(
+    email: string,
+    fileIds?: string[]
+  ): Promise<Map<string, string>> {
     const map = new Map<string, string>();
     const db = getSupabaseAdmin();
     if (!db || !email) return map;
 
+    const normalizedEmail = normalizeEmail(email);
+    if (fileIds && fileIds.length > 0) {
+      for (let i = 0; i < fileIds.length; i += 200) {
+        const chunk = fileIds.slice(i, i + 200);
+        const { data, error } = await db
+          .from("drive_file_embeddings")
+          .select("file_id, content_excerpt, updated_at")
+          .eq("user_email", normalizedEmail)
+          .in("file_id", chunk)
+          .not("content_excerpt", "is", null)
+          .neq("content_excerpt", "")
+          .not("content_excerpt", "like", "[Voyage Multimodal%")
+          .order("updated_at", { ascending: false });
+
+        if (error || !data) continue;
+        for (const row of data) {
+          const text = String(row.content_excerpt || "").trim();
+          if (!text) continue;
+          const key = String(row.file_id);
+          if (!map.has(key)) {
+            map.set(key, text);
+          }
+        }
+      }
+      return map;
+    }
+
     const { data, error } = await db
       .from("drive_file_embeddings")
       .select("file_id, content_excerpt, updated_at")
-      .eq("user_email", normalizeEmail(email))
+      .eq("user_email", normalizedEmail)
       .not("content_excerpt", "is", null)
       .neq("content_excerpt", "")
       .not("content_excerpt", "like", "[Voyage Multimodal%")
@@ -413,7 +464,12 @@ export const supabaseStore = {
     embedModel: string,
     queryEmbedding: number[],
     includeTrash = false,
-    matchCount = 120
+    matchCount = 120,
+    filters?: {
+      mimePrefix?: string | null;
+      modifiedFrom?: string | null;
+      modifiedTo?: string | null;
+    }
   ): Promise<
     Array<{ fileId: string; similarity: number; contentExcerpt: string | null }>
   > {
@@ -426,6 +482,9 @@ export const supabaseStore = {
       p_query_embedding: `[${queryEmbedding.join(",")}]`,
       p_include_trash: includeTrash,
       p_match_count: matchCount,
+      p_mime_prefix: filters?.mimePrefix ?? null,
+      p_modified_from: filters?.modifiedFrom ?? null,
+      p_modified_to: filters?.modifiedTo ?? null,
     });
 
     if (error || !Array.isArray(data)) {

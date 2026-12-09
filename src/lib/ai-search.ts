@@ -447,11 +447,28 @@ async function computeEmbeddings(
   return res.vectors;
 }
 
+function fileTypeToMimePrefix(
+  fileType?: "all" | "image" | "video" | "pdf" | "doc" | "spreadsheet" | "archive" | "folder"
+): string | null {
+  if (!fileType || fileType === "all") return null;
+  if (fileType === "image") return "image/";
+  if (fileType === "video") return "video/";
+  if (fileType === "pdf") return "application/pdf";
+  if (fileType === "folder") return "application/vnd.google-apps.folder";
+  return null;
+}
+
 async function rankByVectorSimilarity(
   query: string,
   files: DriveItem[],
   cfg: ResolvedAiConfig,
-  options: { userEmail?: string; includeTrash?: boolean } = {}
+  options: {
+    userEmail?: string;
+    includeTrash?: boolean;
+    mimePrefix?: string | null;
+    modifiedFrom?: string | null;
+    modifiedTo?: string | null;
+  } = {}
 ): Promise<{
   ranked: Array<{ file: DriveItem; similarity: number }>;
   usedEmbeddings: boolean;
@@ -463,9 +480,14 @@ async function rankByVectorSimilarity(
 
   // Fast persistent path: Supabase pgvector (HNSW 1024-dim) + Incremental Sync
   if (options.userEmail && supabaseStore.isConfigured()) {
+    const scopedFileIds = files.slice(0, 250).map((f) => f.id);
     const [indexedMap, existingExcerpts] = await Promise.all([
-      supabaseStore.getIndexedFileTimestamps(options.userEmail, embedModelKey),
-      supabaseStore.getExistingExcerptsMap(options.userEmail),
+      supabaseStore.getIndexedFileTimestamps(
+        options.userEmail,
+        embedModelKey,
+        scopedFileIds
+      ),
+      supabaseStore.getExistingExcerptsMap(options.userEmail, scopedFileIds),
     ]);
 
     // Always pre-populate cachedExcerpts with every known caption/excerpt for this user
@@ -536,7 +558,12 @@ async function rankByVectorSimilarity(
         embedModelKey,
         queryVector,
         Boolean(options.includeTrash),
-        120
+        120,
+        {
+          mimePrefix: options.mimePrefix ?? null,
+          modifiedFrom: options.modifiedFrom ?? null,
+          modifiedTo: options.modifiedTo ?? null,
+        }
       );
 
       if (pgMatches.length > 0) {
@@ -1174,6 +1201,8 @@ export async function searchDriveForAgent(params: {
   sortBy?: "relevance" | "newest" | "oldest" | "largest" | "smallest";
   limit?: number;
   includeTrash?: boolean;
+  modifiedFrom?: string;
+  modifiedTo?: string;
 }): Promise<{
   totalScanned: number;
   usedEmbeddings: boolean;
@@ -1188,13 +1217,19 @@ export async function searchDriveForAgent(params: {
     sortBy = "relevance",
     limit = 10,
     includeTrash = false,
+    modifiedFrom,
+    modifiedTo,
   } = params;
 
+  const mimePrefix = fileTypeToMimePrefix(fileType);
   const cfg = await getResolvedAiConfig(userEmail);
   const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
     await rankByVectorSimilarity(query || "files", files, cfg, {
       userEmail,
       includeTrash,
+      mimePrefix,
+      modifiedFrom: modifiedFrom ?? null,
+      modifiedTo: modifiedTo ?? null,
     });
 
   let filtered = ranked;
@@ -1220,6 +1255,23 @@ export async function searchDriveForAgent(params: {
         );
       return true;
     });
+  }
+
+  if (modifiedFrom) {
+    const fromMs = new Date(modifiedFrom).getTime();
+    if (!Number.isNaN(fromMs)) {
+      filtered = filtered.filter(
+        ({ file }) => new Date(file.modifiedTime).getTime() >= fromMs
+      );
+    }
+  }
+  if (modifiedTo) {
+    const toMs = new Date(modifiedTo).getTime();
+    if (!Number.isNaN(toMs)) {
+      filtered = filtered.filter(
+        ({ file }) => new Date(file.modifiedTime).getTime() <= toMs
+      );
+    }
   }
 
   if (sortBy === "largest") {
@@ -1256,7 +1308,12 @@ export async function searchDriveForAgent(params: {
         embedModelKey,
         query,
         includeTrash,
-        RRF_RERANK_TOP_N
+        RRF_RERANK_TOP_N,
+        {
+          mimePrefix,
+          modifiedFrom: modifiedFrom ?? null,
+          modifiedTo: modifiedTo ?? null,
+        }
       );
       for (const row of pgLex) {
         if (byId.has(row.fileId)) {
