@@ -1038,26 +1038,26 @@ export function buildMediaCaptionPrompt(
 ): string {
   const isDetailed = Boolean(options?.detailed);
   const bilingualKeywordRule =
-    "(5) Cuối cùng thêm dòng `Từ khóa (VN/EN): ...` gồm 6-10 từ khóa tìm kiếm quan trọng bằng cả tiếng Việt và tiếng Anh. QUY TẮC NGÔN NGỮ: Viết phần mô tả 100% bằng tiếng Việt tự nhiên, TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / Hán tự vào mô tả (trừ khi chép đúng chữ xuất hiện trong ảnh).";
+    "(5) End with a line `Keywords (VN/EN): ...` listing 6-10 concise search keywords in both Vietnamese and English. LANGUAGE RULE: Write the description strictly in clear, objective English (never output Chinese/CJK characters unless transcribing exact text visible in the image).";
 
   const kindPrompt = isDetailed
     ? media.kind === "video"
-      ? `Hãy xem thật kỹ video này (hình ảnh, hành động và âm thanh nếu có) và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng/chủ thể chính & ngoại hình/biểu cảm/hành động, (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh & đồ vật xung quanh, (4) Toàn bộ chữ/logo/âm thanh nổi bật (nếu có), ${bilingualKeywordRule}`
+      ? `Inspect this video carefully (visuals, actions, and audio if present) and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, appearance, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, background objects, and visual style, (4) All visible text/logos or notable audio (if any), ${bilingualKeywordRule}`
       : media.kind === "video-thumbnail"
-        ? `Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng/chủ thể chính & biểu cảm/tư thế, (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh & đồ vật xung quanh, (4) Toàn bộ chữ/logo nhìn thấy (nếu có), ${bilingualKeywordRule}`
-        : `Hãy quan sát thật kỹ hình ảnh này và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng/chủ thể chính, ngoại hình, biểu cảm/hành động, (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật xung quanh, phong cách, (4) Toàn bộ chữ/caption nhìn thấy trong ảnh (nếu có), ${bilingualKeywordRule}`
+        ? `This is a thumbnail frame of a video. Write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, expressions, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style, (4) All visible text/logos (if any), ${bilingualKeywordRule}`
+        : `Inspect this image carefully and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, count, appearance, clothing, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/anime/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`
     : media.kind === "video"
-      ? `Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Đối tượng/chủ thể chính (số lượng, ngoại hình, trang phục, hành động), (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật, phong cách (thật/3D/hoạt hình), (4) Toàn bộ chữ/logo hoặc âm thanh nhìn/nghe thấy (nếu có), ${bilingualKeywordRule}`
+      ? `Inspect this video carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, objects, and style (real/3D/animated), (4) Visible text/logos or notable audio (if any), ${bilingualKeywordRule}`
       : media.kind === "video-thumbnail"
-        ? `Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Đối tượng/chủ thể chính (số lượng, ngoại hình, hành động), (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật xung quanh, phong cách (ảnh thật/3D/hoạt hình), (4) Toàn bộ chữ/logo nhìn thấy (nếu có), ${bilingualKeywordRule}`
-        : `Hãy quan sát kỹ hình ảnh này và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Đối tượng/chủ thể chính (ngoại hình, trang phục, hành động), (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật xung quanh, phong cách (ảnh thật/3D/hoạt hình/meme), (4) Toàn bộ chữ/caption nhìn thấy trong ảnh (nếu có), ${bilingualKeywordRule}`;
+        ? `This is a video thumbnail. Write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, count, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated), (4) All visible text/logos (if any), ${bilingualKeywordRule}`
+        : `Inspect this image carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, clothing, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`;
 
   if (options?.question) {
     return isDetailed
-      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ hình ảnh và TRẢ LỜI TRỰC TIẾP, CHI TIẾT, CỤ THỂ câu hỏi của người dùng bằng tiếng Việt (không né tránh, không lặp lại chung chung): "${options.question}"`
-      : `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`;
+      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ hình ảnh và TRẢ LỜI TRỰC TIẾP, CHI TIẾT, CỤ THỂ câu hỏi của người dùng bằng tiếng Việt tự nhiên (TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc): "${options.question}"`
+      : `File name: "${item.name}". ${kindPrompt}\nUser question (answer clearly): ${options.question}`;
   }
-  return `Tên tệp: "${item.name}". ${kindPrompt}`;
+  return `File name: "${item.name}". ${kindPrompt}`;
 }
 
 async function captionMediaWithAi(

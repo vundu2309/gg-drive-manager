@@ -561,24 +561,28 @@ export const driveService = {
       const { drive, accessToken } = ctx;
 
       try {
-        const thumb = await resolveFreshThumbnailBytes(drive, item, accessToken);
-        if (thumb) {
-          return {
-            mimeType: thumb.contentType,
-            base64: thumb.buf.toString("base64"),
-            kind: "image",
-          };
-        }
-
+        // Prefer original crisp image (<= 3 MB) so Vision models see accurate fine-grained details
+        // instead of Google Drive's low-resolution (~220px) thumbnail
         if (item.size > 0 && item.size <= 3_000_000) {
           const res = await drive.files.get(
             { fileId: item.id, alt: "media" },
             { responseType: "arraybuffer" }
           );
           const buf = Buffer.from(res.data as ArrayBuffer);
+          if (buf.length > 0 && buf.length <= 3_000_000) {
+            return {
+              mimeType: item.mimeType,
+              base64: buf.toString("base64"),
+              kind: "image",
+            };
+          }
+        }
+
+        const thumb = await resolveFreshThumbnailBytes(drive, item, accessToken);
+        if (thumb) {
           return {
-            mimeType: item.mimeType,
-            base64: buf.toString("base64"),
+            mimeType: thumb.contentType,
+            base64: thumb.buf.toString("base64"),
             kind: "image",
           };
         }

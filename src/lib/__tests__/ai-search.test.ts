@@ -826,12 +826,12 @@ describe("runRealAiSearch", () => {
     expect(doc).toContain("Bể cá thủy sinh với cá neon màu xanh đỏ");
 
     const prompt = buildMediaCaptionPrompt(item, { kind: "image" });
-    expect(prompt).toContain("Đối tượng");
-    expect(prompt).toContain("Màu sắc");
-    expect(prompt).toContain("Bối cảnh");
-    expect(prompt).toContain("chữ");
-    expect(prompt).toContain("Từ khóa (VN/EN)");
-    expect(prompt).toContain("tiếng Việt và tiếng Anh");
+    expect(prompt).toContain("Main subjects/objects");
+    expect(prompt).toContain("Dominant colors");
+    expect(prompt).toContain("Setting");
+    expect(prompt).toContain("visible text");
+    expect(prompt).toContain("Keywords (VN/EN)");
+    expect(prompt).toContain("Vietnamese and English");
   });
 
   it("chunkDocumentText splits long documents into 300-500 token chunks and merges back by max similarity", async () => {
