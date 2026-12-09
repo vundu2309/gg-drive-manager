@@ -748,30 +748,47 @@ async function captionMediaWithAi(
       cfg.ollamaModel &&
       media.mimeType.startsWith("image/")
     ) {
-      const res = await fetch(`${cfg.ollamaBaseUrl}/api/chat`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "ngrok-skip-browser-warning": "true",
-        },
-        body: JSON.stringify({
-          model: cfg.ollamaModel,
-          stream: false,
-          messages: [
-            {
-              role: "user",
-              content: fullPrompt,
-              images: [media.base64],
+      const candidateUrls = [cfg.ollamaBaseUrl];
+      if (
+        process.env.NODE_ENV !== "production" &&
+        !cfg.ollamaBaseUrl.includes("127.0.0.1") &&
+        !cfg.ollamaBaseUrl.includes("localhost")
+      ) {
+        candidateUrls.push("http://127.0.0.1:11434");
+      }
+
+      for (const baseUrl of candidateUrls) {
+        try {
+          const res = await fetch(`${baseUrl}/api/chat`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "ngrok-skip-browser-warning": "true",
             },
-          ],
-        }),
-        signal: AbortSignal.timeout(45000),
-      });
-      if (!res.ok) return null;
-      const data = (await res.json()) as {
-        message?: { content?: string };
-      };
-      return data?.message?.content?.trim() || null;
+            body: JSON.stringify({
+              model: cfg.ollamaModel,
+              stream: false,
+              messages: [
+                {
+                  role: "user",
+                  content: fullPrompt,
+                  images: [media.base64],
+                },
+              ],
+            }),
+            signal: AbortSignal.timeout(35000),
+          });
+          if (!res.ok) continue;
+          const data = (await res.json()) as {
+            message?: { content?: string };
+          };
+          const text = data?.message?.content?.trim();
+          if (text) return text;
+        } catch {
+          // Try next candidate URL
+        }
+      }
+      return null;
     }
   } catch {
     return null;
@@ -836,8 +853,8 @@ export async function analyzeAndIndexMediaBatch(
   const pending = mediaFiles.filter(
     (f) => !captionedSet.has(f.id) && !skipSet.has(f.id)
   );
-  // When Ollama Vision generates rich Vietnamese captions per image, keep batch small (3) to stay well under 60s
-  const maxBatch = useOllamaVisionCaption ? 3 : useVoyageMultimodal ? 16 : 6;
+  // When Ollama Vision generates rich Vietnamese captions per image, keep batch at 2 to stay well under Vercel 60s timeout
+  const maxBatch = useOllamaVisionCaption ? 2 : useVoyageMultimodal ? 16 : 6;
   const batch = pending.slice(0, Math.max(1, Math.min(batchSize, maxBatch)));
   const batchIds = batch.map((f) => f.id);
 

@@ -390,20 +390,49 @@ export function AiAssistantPanel({
 
       let stage2Loops = 0;
       let noProgressStreak = 0;
+      let transientErrorStreak = 0;
       const skippedIds = new Set<string>();
-      while (!stopSyncRef.current && stage2Loops < 200) {
+      while (!stopSyncRef.current && stage2Loops < 600) {
         stage2Loops++;
-        const res = await fetch("/api/ai/analyze-media", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            batchSize: 16,
-            skipFileIds: Array.from(skippedIds),
-          }),
-        });
-        const data = await res.json();
+        let res: Response;
+        let data: Record<string, unknown>;
+        try {
+          res = await fetch("/api/ai/analyze-media", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              batchSize: 16,
+              skipFileIds: Array.from(skippedIds),
+            }),
+          });
+          data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        } catch {
+          transientErrorStreak++;
+          if (transientErrorStreak >= 5) {
+            setSyncNotice("Mất kết nối mạng liên tiếp khi quét Ảnh/Video. Bấm Đồng bộ AI để chạy tiếp.");
+            return;
+          }
+          for (let sec = 8; sec > 0 && !stopSyncRef.current; sec--) {
+            setSyncNotice(`Lỗi kết nối tạm thời, tự thử lại sau ${sec}s...`);
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+          continue;
+        }
 
-        if (res.status === 429 || data.rateLimited) {
+        if (
+          res.status === 429 ||
+          res.status === 502 ||
+          res.status === 503 ||
+          res.status === 504 ||
+          Boolean(data.rateLimited)
+        ) {
+          transientErrorStreak++;
+          if (transientErrorStreak >= 12) {
+            setSyncNotice(
+              String(data.error || "API quá tải liên tục. Bấm Đồng bộ AI để chạy tiếp sau.")
+            );
+            return;
+          }
           const doneSoFar = Number(data.alreadyCaptioned || 0);
           const totalMedia = Number(data.totalMedia || 0);
           if (totalMedia > 0) {
@@ -411,17 +440,22 @@ export function AiAssistantPanel({
               40 + Math.min(60, Math.round((doneSoFar / totalMedia) * 60))
             );
           }
-          for (let sec = 21; sec > 0 && !stopSyncRef.current; sec--) {
+          const waitSecs = res.status === 429 ? 21 : 8;
+          for (let sec = waitSecs; sec > 0 && !stopSyncRef.current; sec--) {
             setSyncNotice(
-              `Bước 2/2 (${doneSoFar}/${totalMedia} ảnh/video) · API giới hạn tốc độ, tự chạy tiếp sau ${sec}s...`
+              `Bước 2/2 (${doneSoFar}/${totalMedia} ảnh/video) · ${res.status === 429 ? "API giới hạn tốc độ" : `Server tạm bận (${res.status})`}, tự chạy tiếp sau ${sec}s...`
             );
             await new Promise((r) => setTimeout(r, 1000));
           }
           continue;
         }
 
+        transientErrorStreak = 0;
+
         if (!res.ok) {
-          setSyncNotice(data.error || "Không thể quét nội dung Ảnh/Video.");
+          setSyncNotice(
+            String(data.error || "Không thể quét nội dung Ảnh/Video.")
+          );
           return;
         }
 
