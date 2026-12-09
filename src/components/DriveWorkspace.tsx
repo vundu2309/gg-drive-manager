@@ -1328,7 +1328,9 @@ export function DriveWorkspace() {
                         <div
                           key={folder.id}
                           onClick={() => handleOpenFolder(folder.id)}
-                          className="group relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-[#E7E6E2] bg-white px-3.5 py-3 transition-[border-color,background-color] duration-150 hover:border-zinc-300 hover:bg-[#FAF9F7]"
+                          className={`group relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-[#E7E6E2] bg-white px-3.5 py-3 transition-[border-color,background-color] duration-150 hover:border-zinc-300 hover:bg-[#FAF9F7] ${
+                            openMenuId === folder.id ? "z-20" : ""
+                          }`}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <FileIcon item={folder} size="sm" />
@@ -1400,14 +1402,16 @@ export function DriveWorkspace() {
                           <div
                             key={file.id}
                             onClick={() => handleSelectFile(file, false)}
-                            className={`group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border transition-[border-color,background-color] duration-150 ${
+                            className={`group relative flex cursor-pointer flex-col rounded-xl border transition-[border-color,background-color] duration-150 ${
+                              openMenuId === file.id ? "z-20" : ""
+                            } ${
                               isSelected
                                 ? "border-[#2563EB] bg-blue-50/25 ring-2 ring-blue-500/15"
                                 : "border-[#E7E6E2] bg-white hover:border-zinc-300 hover:bg-[#FAF9F7]/50"
                             }`}
                           >
                             {/* Preview Thumbnail Area */}
-                            <div className="relative flex h-24 items-center justify-center overflow-hidden border-b border-[#F2F1ED] bg-[#FAF9F7] sm:h-32">
+                            <div className="relative flex h-24 items-center justify-center overflow-hidden rounded-t-[11px] border-b border-[#F2F1ED] bg-[#FAF9F7] sm:h-32">
                               {safeMode ? (
                                 <div className="flex flex-col items-center gap-1.5">
                                   <FileIcon item={file} size="md" />
@@ -1428,7 +1432,7 @@ export function DriveWorkspace() {
                                 <FileIcon item={file} size="lg" />
                               )}
 
-                              {!file.trashed && (
+                              {!file.trashed && isAdmin && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -1853,7 +1857,7 @@ function ItemActionMenu({
       </button>
 
       {isOpen && (
-        <div className="animate-modal-enter absolute right-0 top-8 z-30 w-48 origin-top-right rounded-xl border border-[#E7E6E2] bg-white p-1.5 text-[13px] shadow-xl">
+        <div className="animate-modal-enter absolute right-0 top-8 z-40 w-44 origin-top-right rounded-xl border border-[#E7E6E2] bg-white p-1.5 text-[13px] shadow-xl sm:w-48">
           <button
             type="button"
             onClick={() => {
