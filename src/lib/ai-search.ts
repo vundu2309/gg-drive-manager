@@ -37,15 +37,55 @@ export function rrfFuse(
     .sort((a, b) => b.score - a.score);
 }
 
-function getEmbedModelKey(cfg: ResolvedAiConfig): string {
-  if (cfg.voyageApiKey) return `voyage:${cfg.voyageEmbedModel}:${EMBED_DIMENSIONS}`;
-  if (cfg.provider === "gemini") return `gemini-embedding-001:${EMBED_DIMENSIONS}`;
-  if (cfg.provider === "openai") return `text-embedding-3-small:${EMBED_DIMENSIONS}`;
-  return `ollama:${cfg.ollamaEmbedModel}`;
+export function getEmbedModelKey(cfg: ResolvedAiConfig): string {
+  if (cfg.voyageApiKey) return `voyage:${cfg.voyageEmbedModel}:${EMBED_DIMENSIONS}:v2`;
+  if (cfg.provider === "gemini") return `gemini-embedding-001:${EMBED_DIMENSIONS}:v2`;
+  if (cfg.provider === "openai") return `text-embedding-3-small:${EMBED_DIMENSIONS}:v2`;
+  return `ollama:${cfg.ollamaEmbedModel}:v2`;
+}
+
+function splitIdentifierTokens(input: string): string {
+  return input
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[-_./\\]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function getVietnameseFileTypeLabel(item: DriveItem): string {
+  if (item.isFolder) return "Thư mục";
+  const m = item.mimeType.toLowerCase();
+  const n = item.name.toLowerCase();
+  if (m.startsWith("image/")) return "Hình ảnh";
+  if (m.startsWith("video/")) return "Video";
+  if (m === "application/pdf" || n.endsWith(".pdf")) return "Tài liệu PDF";
+  if (m.includes("spreadsheet") || m.includes("excel") || /\.(xlsx|xls|csv)$/.test(n)) {
+    return "Bảng tính Excel";
+  }
+  if (m.includes("presentation") || /\.(pptx|ppt)$/.test(n)) {
+    return "Bài trình chiếu PowerPoint";
+  }
+  if (/\.(zip|rar|7z|tar|gz)$/.test(n) || m.includes("zip") || m.includes("rar")) {
+    return "Tệp nén lưu trữ";
+  }
+  if (m.startsWith("text/") || m.includes("document") || /\.(docx?|md|txt|sql|js|ts|json)$/.test(n)) {
+    return "Tài liệu văn bản";
+  }
+  return item.mimeType;
+}
+
+function formatParentPathForSearch(item: DriveItem): string {
+  if (!item.parents || item.parents.length === 0) return "";
+  const readable = item.parents
+    .filter((p) => p && p !== "root" && (p.includes("/") || p.length < 24))
+    .map((p) => splitIdentifierTokens(p))
+    .filter(Boolean);
+  return readable.join(" ");
 }
 
 function normalizeSearchText(input: string): string {
-  return input
+  return splitIdentifierTokens(input)
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -79,8 +119,9 @@ function computeLexicalScore(
   if (tokens.length === 0) return 0;
 
   const normName = normalizeSearchText(item.name);
+  const normPath = normalizeSearchText(formatParentPathForSearch(item));
   const normBody = normalizeSearchText(
-    `${item.description || ""} ${(item.tags || []).join(" ")} ${cachedExcerpt || ""} ${
+    `${getVietnameseFileTypeLabel(item)} ${normPath} ${item.modifiedTime ? item.modifiedTime.slice(0, 10) : ""} ${item.description || ""} ${(item.tags || []).join(" ")} ${cachedExcerpt || ""} ${
       item.previewContent && !item.previewContent.startsWith("data:")
         ? item.previewContent.slice(0, 2000)
         : ""
@@ -166,12 +207,22 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
-function buildFileDocumentText(item: DriveItem): string {
-  // Clean semantic text without repetitive boilerplate labels so cosine similarity separates topics sharply
-  const cleanName = item.name.replace(/[-_]+/g, " ");
+export function buildFileDocumentText(item: DriveItem): string {
+  const cleanName = splitIdentifierTokens(item.name);
+  const nameLine =
+    cleanName && cleanName !== item.name
+      ? `${item.name} (${cleanName})`
+      : item.name;
+  const parentPath = formatParentPathForSearch(item);
+  const typeLabel = getVietnameseFileTypeLabel(item);
+  const dateLabel = item.modifiedTime
+    ? `Ngày sửa: ${item.modifiedTime.slice(0, 10)}`
+    : "";
   const parts = [
-    cleanName,
-    item.isFolder ? "folder" : item.mimeType,
+    nameLine,
+    parentPath ? `Thư mục: ${parentPath}` : "",
+    `Loại: ${typeLabel}`,
+    dateLabel,
     item.description || "",
     item.tags?.length ? item.tags.join(" ") : "",
     item.previewContent && !item.previewContent.startsWith("data:")
