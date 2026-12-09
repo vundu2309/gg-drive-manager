@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DriveItem } from "@/types/drive";
 import {
   AiNotConfiguredError,
+  analyzeQuery,
+  clearQueryAnalysisCache,
   extractQueryConstraints,
   rrfFuse,
   runRealAiSearch,
@@ -688,5 +690,110 @@ describe("runRealAiSearch", () => {
     expect(calledVoyageRerank).toBe(1);
     expect(res.items).toHaveLength(1);
     expect(res.items[0].name).toBe("aquarium-fish.mp4");
+  });
+
+  it("analyzeQuery uses regex fast-path without calling LLM when intent is explicit", async () => {
+    clearQueryAnalysisCache();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const res = await analyzeQuery("tìm 5 video mới nhất trong thùng rác", [], {
+      cfg: {
+        provider: "gemini",
+        geminiApiKey: "test-key",
+        geminiModel: "gemini-2.0-flash",
+        openAiApiKey: "",
+        openAiBaseUrl: "https://api.openai.com/v1",
+        openAiModel: "gpt-4o-mini",
+        voyageApiKey: "",
+        voyageEmbedModel: "voyage-4-lite",
+        voyageRerankModel: "rerank-3-lite",
+        useVoyageRerank: true,
+        ollamaBaseUrl: "http://localhost:11434",
+        ollamaModel: "qwen2.5:7b",
+        ollamaEmbedModel: "nomic-embed-text",
+      },
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(res.source).toBe("regex");
+    expect(res.file_type).toBe("video");
+    expect(res.sort).toBe("newest");
+    expect(res.limit).toBe(5);
+    expect(res.include_trash).toBe(true);
+  });
+
+  it("analyzeQuery calls LLM once for ambiguous queries, caches result, and falls back on invalid JSON", async () => {
+    clearQueryAnalysisCache();
+    let llmCalls = 0;
+    const cfg = {
+      provider: "gemini" as const,
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-2.0-flash",
+      openAiApiKey: "",
+      openAiBaseUrl: "https://api.openai.com/v1",
+      openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-4-lite",
+      voyageRerankModel: "rerank-3-lite",
+      useVoyageRerank: true,
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      llmCalls++;
+      const url = String(input);
+      if (url.includes("generateContent") && llmCalls === 1) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        semantic_query: "hợp đồng thuê nhà",
+                        keywords: ["hop dong", "thue nha"],
+                        synonyms: ["lease agreement", "rental contract"],
+                        file_type: "pdf",
+                        sort: "newest",
+                        limit: 3,
+                        include_trash: false,
+                        date_range: null,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      // Second distinct query returns invalid JSON -> fallback
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "not valid json" }] } }],
+        }),
+        { status: 200 }
+      );
+    });
+
+    const first = await analyzeQuery("cái giấy tờ thuê nhà hôm trước", [], { cfg });
+    const cached = await analyzeQuery("cái giấy tờ thuê nhà hôm trước", [], { cfg });
+
+    expect(llmCalls).toBe(1);
+    expect(first.source).toBe("llm");
+    expect(first.semantic_query).toBe("hợp đồng thuê nhà");
+    expect(first.synonyms).toEqual(["lease agreement", "rental contract"]);
+    expect(first.file_type).toBe("pdf");
+    expect(first.limit).toBe(3);
+    expect(cached).toEqual(first);
+
+    const fallback = await analyzeQuery("tài liệu dự án bí mật", [], { cfg });
+    expect(llmCalls).toBe(2);
+    expect(fallback.source).toBe("fallback");
+    expect(fallback.semantic_query).toBe("tài liệu dự án bí mật");
   });
 });

@@ -1203,6 +1203,7 @@ export async function searchDriveForAgent(params: {
   includeTrash?: boolean;
   modifiedFrom?: string;
   modifiedTo?: string;
+  history?: AiConversationTurnInput[];
 }): Promise<{
   totalScanned: number;
   usedEmbeddings: boolean;
@@ -1213,18 +1214,34 @@ export async function searchDriveForAgent(params: {
     query,
     files,
     userEmail,
-    fileType = "all",
-    sortBy = "relevance",
-    limit = 10,
-    includeTrash = false,
-    modifiedFrom,
-    modifiedTo,
+    history,
   } = params;
 
-  const mimePrefix = fileTypeToMimePrefix(fileType);
   const cfg = await getResolvedAiConfig(userEmail);
+  const analyzed = query.trim()
+    ? await analyzeQuery(query, history || [], { cfg })
+    : null;
+
+  const fileType = params.fileType ?? analyzed?.file_type ?? "all";
+  const sortBy = params.sortBy ?? analyzed?.sort ?? "relevance";
+  const limit = params.limit ?? analyzed?.limit ?? 10;
+  const includeTrash = params.includeTrash ?? analyzed?.include_trash ?? false;
+  const modifiedFrom = params.modifiedFrom ?? analyzed?.date_range?.from;
+  const modifiedTo = params.modifiedTo ?? analyzed?.date_range?.to;
+
+  const semanticParts = analyzed
+    ? [analyzed.semantic_query, ...analyzed.synonyms].filter(Boolean)
+    : [];
+  const embeddingQuery =
+    semanticParts.length > 0 ? semanticParts.join(" ") : query || "files";
+  const lexicalQuery =
+    analyzed?.source === "llm" && analyzed.keywords.length > 0
+      ? `${query} ${analyzed.keywords.join(" ")}`.trim()
+      : query;
+
+  const mimePrefix = fileTypeToMimePrefix(fileType);
   const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
-    await rankByVectorSimilarity(query || "files", files, cfg, {
+    await rankByVectorSimilarity(embeddingQuery, files, cfg, {
       userEmail,
       includeTrash,
       mimePrefix,
@@ -1301,12 +1318,12 @@ export async function searchDriveForAgent(params: {
     let lexicalList: string[] = [];
 
     // Prefer Postgres pg_trgm + tsvector RPC when Supabase is configured; fall back to in-memory computeLexicalScore
-    if (userEmail && supabaseStore.isConfigured() && query.trim()) {
+    if (userEmail && supabaseStore.isConfigured() && lexicalQuery.trim()) {
       const embedModelKey = getEmbedModelKey(cfg);
       const pgLex = await supabaseStore.matchDriveFilesLexical(
         userEmail,
         embedModelKey,
-        query,
+        lexicalQuery,
         includeTrash,
         RRF_RERANK_TOP_N,
         {
@@ -1334,7 +1351,7 @@ export async function searchDriveForAgent(params: {
         .map((entry) => ({
           id: entry.file.id,
           lex: computeLexicalScore(
-            query,
+            lexicalQuery,
             entry.file,
             cachedExcerpts.get(entry.file.id)
           ),
@@ -1694,6 +1711,367 @@ export function extractQueryConstraints(query: string): QueryConstraints {
   }
 
   return { requestedCount, wantsAll, sortPreference, typeMatcher, typeLabel };
+}
+
+export type AnalyzedFileType =
+  | "all"
+  | "image"
+  | "video"
+  | "pdf"
+  | "doc"
+  | "spreadsheet"
+  | "archive"
+  | "folder";
+
+export type AnalyzedSort =
+  | "relevance"
+  | "newest"
+  | "oldest"
+  | "largest"
+  | "smallest";
+
+export interface AnalyzedQuery {
+  semantic_query: string;
+  keywords: string[];
+  synonyms: string[];
+  file_type: AnalyzedFileType;
+  sort: AnalyzedSort;
+  limit: number | null;
+  include_trash: boolean;
+  date_range: { from?: string; to?: string } | null;
+  source: "regex" | "llm" | "fallback";
+}
+
+const VALID_FILE_TYPES = new Set<AnalyzedFileType>([
+  "all",
+  "image",
+  "video",
+  "pdf",
+  "doc",
+  "spreadsheet",
+  "archive",
+  "folder",
+]);
+
+const VALID_SORTS = new Set<AnalyzedSort>([
+  "relevance",
+  "newest",
+  "oldest",
+  "largest",
+  "smallest",
+]);
+
+const QUERY_ANALYSIS_CACHE = new Map<string, AnalyzedQuery>();
+const QUERY_ANALYSIS_CACHE_MAX = 200;
+
+export function clearQueryAnalysisCache(): void {
+  QUERY_ANALYSIS_CACHE.clear();
+}
+
+function cacheAnalyzedQuery(key: string, value: AnalyzedQuery): void {
+  if (QUERY_ANALYSIS_CACHE.size >= QUERY_ANALYSIS_CACHE_MAX) {
+    const oldestKey = QUERY_ANALYSIS_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      QUERY_ANALYSIS_CACHE.delete(oldestKey);
+    }
+  }
+  QUERY_ANALYSIS_CACHE.set(key, value);
+}
+
+function mapTypeLabelToFileType(typeLabel?: string): AnalyzedFileType {
+  switch (typeLabel) {
+    case "video":
+      return "video";
+    case "hình ảnh":
+      return "image";
+    case "PDF":
+      return "pdf";
+    case "thư mục":
+      return "folder";
+    case "file nén":
+      return "archive";
+    case "bảng tính":
+      return "spreadsheet";
+    default:
+      return "all";
+  }
+}
+
+function mapSortPrefToSort(
+  pref?: QueryConstraints["sortPreference"]
+): AnalyzedSort {
+  switch (pref) {
+    case "size_desc":
+      return "largest";
+    case "size_asc":
+      return "smallest";
+    case "newest":
+      return "newest";
+    case "oldest":
+      return "oldest";
+    default:
+      return "relevance";
+  }
+}
+
+function extractDateRangeRegex(
+  query: string
+): { from?: string; to?: string } | null {
+  const lower = query.toLowerCase();
+  const isoMatch = lower.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (isoMatch) {
+    return {
+      from: `${isoMatch[1]}T00:00:00.000Z`,
+      to: `${isoMatch[1]}T23:59:59.999Z`,
+    };
+  }
+  const monthYearMatch = lower.match(/\bth[aá]ng\s*(\d{1,2})\s*(?:năm|nam|\/|-)\s*(20\d{2})\b/i);
+  if (monthYearMatch) {
+    const m = Math.max(1, Math.min(12, parseInt(monthYearMatch[1], 10)));
+    const y = parseInt(monthYearMatch[2], 10);
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const mm = String(m).padStart(2, "0");
+    return {
+      from: `${y}-${mm}-01T00:00:00.000Z`,
+      to: `${y}-${mm}-${String(lastDay).padStart(2, "0")}T23:59:59.999Z`,
+    };
+  }
+  return null;
+}
+
+function buildBaselineAnalyzedQuery(
+  query: string,
+  source: "regex" | "fallback"
+): { result: AnalyzedQuery; hasExplicitIntent: boolean } {
+  const trimmed = query.trim();
+  const constraints = extractQueryConstraints(trimmed);
+  const file_type = mapTypeLabelToFileType(constraints.typeLabel);
+  const sort = mapSortPrefToSort(constraints.sortPreference);
+  const limit = constraints.requestedCount ?? null;
+  const include_trash = /(?:thùng rác|thung rac|\btrash\b|đã xóa|da xoa)/i.test(
+    trimmed
+  );
+  const date_range = extractDateRangeRegex(trimmed);
+  const keywords = normalizeSearchText(trimmed)
+    .split(" ")
+    .filter((w) => w.length >= 2 && !LEXICAL_STOP_WORDS.has(w));
+
+  const hasExplicitIntent =
+    file_type !== "all" ||
+    sort !== "relevance" ||
+    limit !== null ||
+    include_trash ||
+    date_range !== null;
+
+  return {
+    hasExplicitIntent,
+    result: {
+      semantic_query: trimmed,
+      keywords,
+      synonyms: [],
+      file_type,
+      sort,
+      limit,
+      include_trash,
+      date_range,
+      source,
+    },
+  };
+}
+
+/**
+ * Analyzes a user search query into structured semantic query + hard filters.
+ * Fast path: deterministic regex (`extractQueryConstraints` + trash/date).
+ * Slow path: calls a small LLM once when regex detects no explicit intent,
+ * returning strict JSON and falling back to the original query on error.
+ * Results are cached by query + recent history key.
+ */
+export async function analyzeQuery(
+  query: string,
+  history: AiConversationTurnInput[] = [],
+  options: { cfg?: ResolvedAiConfig; userEmail?: string; skipLlm?: boolean } = {}
+): Promise<AnalyzedQuery> {
+  const trimmed = query.trim();
+  const lastHistoryQuery = history.length > 0 ? history[history.length - 1].query.trim() : "";
+  const cacheKey = `${trimmed.toLowerCase()}::${lastHistoryQuery.toLowerCase()}`;
+
+  const cached = QUERY_ANALYSIS_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  const { result: regexResult, hasExplicitIntent } = buildBaselineAnalyzedQuery(
+    trimmed,
+    "regex"
+  );
+
+  // Fast path: regex already recognized structured intent
+  if (!trimmed || hasExplicitIntent || options.skipLlm) {
+    cacheAnalyzedQuery(cacheKey, regexResult);
+    return regexResult;
+  }
+
+  const cfg = options.cfg ?? (await getResolvedAiConfig(options.userEmail));
+  const hasLlmProvider =
+    (cfg.provider === "gemini" && Boolean(cfg.geminiApiKey)) ||
+    (cfg.provider === "openai" && Boolean(cfg.openAiApiKey)) ||
+    (cfg.provider === "ollama" && Boolean(cfg.ollamaBaseUrl && cfg.ollamaModel));
+
+  if (!hasLlmProvider) {
+    const fallback: AnalyzedQuery = { ...regexResult, source: "fallback" };
+    cacheAnalyzedQuery(cacheKey, fallback);
+    return fallback;
+  }
+
+  const historyContext =
+    history.length > 0
+      ? `\nLịch sử gần nhất:\n${history
+          .slice(-3)
+          .map((h) => `- User: "${h.query}"`)
+          .join("\n")}\n`
+      : "";
+
+  const prompt = `Phân tích truy vấn tìm kiếm Google Drive thành JSON (KHÔNG giải thích, KHÔNG bọc markdown).
+Hôm nay: ${new Date().toISOString().slice(0, 10)}.${historyContext}
+Truy vấn hiện tại: "${trimmed}"
+
+Trả về đúng JSON schema:
+{
+  "semantic_query": "câu tìm kiếm ngữ nghĩa đã làm rõ (nếu là câu nối tiếp như 'thử lại' hoặc 'cái hôm trước' thì kế thừa chủ đề từ lịch sử)",
+  "keywords": ["từ khóa chính"],
+  "synonyms": ["từ đồng nghĩa tiếng Việt hoặc tiếng Anh hữu ích"],
+  "file_type": "all" | "image" | "video" | "pdf" | "doc" | "spreadsheet" | "archive" | "folder",
+  "sort": "relevance" | "newest" | "oldest" | "largest" | "smallest",
+  "limit": null hoặc số nguyên 1..50,
+  "include_trash": false hoặc true,
+  "date_range": null hoặc { "from": "ISO-8601", "to": "ISO-8601" }
+}`;
+
+  try {
+    let rawText = "";
+    if (cfg.provider === "gemini") {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.geminiModel)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: "application/json",
+              temperature: 0,
+            },
+          }),
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+      if (!res.ok) throw new Error(`Gemini analyzeQuery HTTP ${res.status}`);
+      const data = await res.json();
+      rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    } else if (cfg.provider === "openai") {
+      const res = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${cfg.openAiApiKey}`,
+        },
+        body: JSON.stringify({
+          model: cfg.openAiModel,
+          temperature: 0,
+          response_format: { type: "json_object" },
+          messages: [{ role: "user", content: prompt }],
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) throw new Error(`OpenAI analyzeQuery HTTP ${res.status}`);
+      const data = await res.json();
+      rawText = data?.choices?.[0]?.message?.content || "";
+    } else if (cfg.provider === "ollama") {
+      const res = await fetch(`${cfg.ollamaBaseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: cfg.ollamaModel,
+          stream: false,
+          format: "json",
+          options: { temperature: 0 },
+          messages: [{ role: "user", content: prompt }],
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw new Error(`Ollama analyzeQuery HTTP ${res.status}`);
+      const data = (await res.json()) as { message?: { content?: string } };
+      rawText = data?.message?.content || "";
+    }
+
+    const parsed = parseJsonSafe(rawText) as unknown as Partial<AnalyzedQuery>;
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Invalid JSON object");
+    }
+
+    const semantic_query =
+      typeof parsed.semantic_query === "string" && parsed.semantic_query.trim()
+        ? parsed.semantic_query.trim()
+        : trimmed;
+    const keywords = Array.isArray(parsed.keywords)
+      ? parsed.keywords
+          .filter((k): k is string => typeof k === "string" && k.trim().length > 0)
+          .slice(0, 10)
+      : regexResult.keywords;
+    const synonyms = Array.isArray(parsed.synonyms)
+      ? parsed.synonyms
+          .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          .slice(0, 6)
+      : [];
+    const file_type: AnalyzedFileType =
+      typeof parsed.file_type === "string" &&
+      VALID_FILE_TYPES.has(parsed.file_type as AnalyzedFileType)
+        ? (parsed.file_type as AnalyzedFileType)
+        : "all";
+    const sort: AnalyzedSort =
+      typeof parsed.sort === "string" &&
+      VALID_SORTS.has(parsed.sort as AnalyzedSort)
+        ? (parsed.sort as AnalyzedSort)
+        : "relevance";
+    const limit =
+      typeof parsed.limit === "number" &&
+      Number.isFinite(parsed.limit) &&
+      parsed.limit >= 1 &&
+      parsed.limit <= 50
+        ? Math.floor(parsed.limit)
+        : null;
+    const include_trash = Boolean(parsed.include_trash);
+    let date_range: { from?: string; to?: string } | null = null;
+    if (parsed.date_range && typeof parsed.date_range === "object") {
+      const from =
+        typeof parsed.date_range.from === "string" &&
+        !Number.isNaN(new Date(parsed.date_range.from).getTime())
+          ? parsed.date_range.from
+          : undefined;
+      const to =
+        typeof parsed.date_range.to === "string" &&
+        !Number.isNaN(new Date(parsed.date_range.to).getTime())
+          ? parsed.date_range.to
+          : undefined;
+      if (from || to) date_range = { from, to };
+    }
+
+    const analyzed: AnalyzedQuery = {
+      semantic_query,
+      keywords,
+      synonyms,
+      file_type,
+      sort,
+      limit,
+      include_trash,
+      date_range,
+      source: "llm",
+    };
+    cacheAnalyzedQuery(cacheKey, analyzed);
+    return analyzed;
+  } catch {
+    const fallback: AnalyzedQuery = { ...regexResult, source: "fallback" };
+    cacheAnalyzedQuery(cacheKey, fallback);
+    return fallback;
+  }
 }
 
 function buildRagPrompt(
