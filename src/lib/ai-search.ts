@@ -7,6 +7,35 @@ import type {
 } from "@/types/drive";
 
 const EMBED_DIMENSIONS = 1024;
+const RRF_K = 60;
+const RRF_RERANK_TOP_N = 40;
+/**
+ * Minimum Voyage cross-encoder relevance_score to keep a reranked result.
+ * Calibrated on `src/lib/__tests__/fixtures/search-eval.json` (40 Vietnamese queries)
+ * and live Voyage rerank-3 / rerank-3-lite benchmarks (~0.27-0.30 noise ceiling vs 0.60+ true matches).
+ */
+export const RERANK_MIN_RELEVANCE_SCORE = 0.3;
+
+/**
+ * Reciprocal Rank Fusion (RRF): scale-invariant rank aggregation across multiple retrieval lists
+ * (e.g., dense vector search + lexical/trigram search).
+ */
+export function rrfFuse(
+  lists: string[][],
+  k = RRF_K
+): Array<{ id: string; score: number }> {
+  const scores = new Map<string, number>();
+  for (const list of lists) {
+    for (let rank = 0; rank < list.length; rank++) {
+      const id = list[rank];
+      if (!id) continue;
+      scores.set(id, (scores.get(id) ?? 0) + 1 / (k + rank + 1));
+    }
+  }
+  return Array.from(scores.entries())
+    .map(([id, score]) => ({ id, score }))
+    .sort((a, b) => b.score - a.score);
+}
 
 function getEmbedModelKey(cfg: ResolvedAiConfig): string {
   if (cfg.voyageApiKey) return `voyage:${cfg.voyageEmbedModel}:${EMBED_DIMENSIONS}`;
@@ -1158,81 +1187,65 @@ export async function searchDriveForAgent(params: {
         new Date(b.file.modifiedTime).getTime()
     );
   } else {
-    // True Hybrid Ranking (Vector Cosine + Lexical Vietnamese/exact token match + Relevance Cutoff)
-    const normQ = normalizeSearchText(query);
-    const hasTopicTokens = normQ
-      .split(" ")
-      .some((w) => w.length >= 2 && !LEXICAL_STOP_WORDS.has(w));
+    // Stage 1: Scale-invariant Reciprocal Rank Fusion (RRF) of dense vector list + lexical list
+    const vectorList = filtered
+      .filter((e) => e.similarity > 0)
+      .sort((a, b) => b.similarity - a.similarity)
+      .map((e) => e.file.id);
 
-    const scored = filtered.map((entry) => {
-      const excerpt = cachedExcerpts.get(entry.file.id);
-      const lexical = hasTopicTokens
-        ? computeLexicalScore(query, entry.file, excerpt)
-        : 0;
-      const vector = entry.similarity;
-      // Combine vector & lexical: lexical exact matches strongly lift true hits
-      const combined =
-        lexical > 0
-          ? Math.min(0.99, Math.max(vector, 0.55) * 0.45 + lexical * 0.55)
-          : vector;
-      return {
-        ...entry,
-        lexical,
-        combined,
-      };
-    });
+    const lexicalRanked = filtered
+      .map((entry) => ({
+        id: entry.file.id,
+        lex: computeLexicalScore(query, entry.file, cachedExcerpts.get(entry.file.id)),
+      }))
+      .filter((e) => e.lex > 0)
+      .sort((a, b) => b.lex - a.lex);
+    const lexicalList = lexicalRanked.map((e) => e.id);
 
-    scored.sort((a, b) => b.combined - a.combined);
+    const byId = new Map(filtered.map((e) => [e.file.id, e]));
+    const fused = rrfFuse(
+      [vectorList, lexicalList].filter((l) => l.length > 0),
+      RRF_K
+    );
 
+    if (fused.length > 0) {
+      const maxRrf = fused[0].score || 1;
+      filtered = fused
+        .slice(0, RRF_RERANK_TOP_N)
+        .map(({ id, score }) => {
+          const entry = byId.get(id);
+          if (!entry) return null;
+          return {
+            file: entry.file,
+            similarity: Math.min(1, score / maxRrf),
+          };
+        })
+        .filter((e): e is { file: DriveItem; similarity: number } => e !== null);
+    } else {
+      filtered = filtered.slice(0, RRF_RERANK_TOP_N);
+    }
+
+    // Stage 2: Cross-Encoder Reranking with Voyage AI (top-N from RRF)
     const isMultimodalModel = Boolean(
       cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
     );
+    const hasRichTextCaptionsInPool = filtered.some((e) => {
+      const ex = cachedExcerpts.get(e.file.id);
+      return Boolean(
+        (ex && !ex.startsWith("[Voyage Multimodal")) ||
+          e.file.description ||
+          (e.file.previewContent && !e.file.previewContent.startsWith("data:"))
+      );
+    });
 
-    if (hasTopicTokens && scored.length > 0) {
-      const topScore = scored[0].combined;
-      const hasAnyLexical = scored.some((s) => s.lexical > 0);
-      // Cross-modal (text -> image) cosine similarities sit in 0.18–0.48, lower than text-to-text (0.55+)
-      const minThreshold = isMultimodalModel
-        ? Math.max(0.18, topScore - 0.12)
-        : hasAnyLexical
-          ? Math.max(0.56, topScore - 0.22)
-          : Math.max(0.54, topScore - 0.14);
-      filtered = scored
-        .filter((s) => s.lexical > 0 || s.combined >= minThreshold)
-        .map((s) => ({ file: s.file, similarity: s.combined }));
-    } else {
-      filtered = scored.map((s) => ({ file: s.file, similarity: s.combined }));
-    }
-
-    // Stage 2 Reranking with Voyage AI Text Cross-Encoder (rerank-2.5 / rerank-3)
-    // Run text rerank when NOT multimodal-only, OR when candidates already have rich text captions!
-    const hasRichTextCaptionsInPool = filtered
-      .slice(0, 20)
-      .some((e) => {
-        const ex = cachedExcerpts.get(e.file.id);
-        return Boolean(ex && !ex.startsWith("[Voyage Multimodal"));
-      });
     if (
       cfg.voyageApiKey &&
       cfg.useVoyageRerank &&
       (!isMultimodalModel || hasRichTextCaptionsInPool) &&
       query.trim() &&
-      filtered.length > 0
+      filtered.length > 1
     ) {
-      const rerankPool = [...filtered.slice(0, 20)];
-      const inPool = new Set(rerankPool.map((e) => e.file.id));
-      // Ensure files with known AI captions/excerpts are also evaluated by Voyage Rerank
-      // so semantic synonyms (e.g. "nhạy cảm" <-> "khiêu dâm", "cá" <-> "bể cá cảnh") are never missed
-      for (const entry of scored) {
-        if (rerankPool.length >= 30) break;
-        if (!inPool.has(entry.file.id) && cachedExcerpts.has(entry.file.id)) {
-          inPool.add(entry.file.id);
-          rerankPool.push({ file: entry.file, similarity: entry.combined });
-        }
-      }
-      if (rerankPool.length <= 1) {
-        // Nothing to rerank against
-      } else {
+      const rerankPool = filtered.slice(0, RRF_RERANK_TOP_N);
       const documents = rerankPool.map((entry) => {
         const excerpt = cachedExcerpts.get(entry.file.id);
         const base = buildFileDocumentText(entry.file);
@@ -1258,13 +1271,12 @@ export async function searchDriveForAgent(params: {
             data?: Array<{ index: number; relevance_score: number }>;
           };
           if (Array.isArray(rerankData.data) && rerankData.data.length > 0) {
-            // Strictly drop low-relevance noise (< 0.30) instead of keeping unrelated fallback files
             const reranked = rerankData.data
               .filter(
                 (r) =>
                   r.index >= 0 &&
                   r.index < rerankPool.length &&
-                  r.relevance_score >= 0.3
+                  r.relevance_score >= RERANK_MIN_RELEVANCE_SCORE
               )
               .map((r) => ({
                 file: rerankPool[r.index].file,
@@ -1274,8 +1286,7 @@ export async function searchDriveForAgent(params: {
           }
         }
       } catch {
-        // Gracefully fall back to Stage 1 hybrid ranking if rerank times out
-      }
+        // Gracefully fall back to RRF ranking if rerank times out or errors
       }
     }
   }

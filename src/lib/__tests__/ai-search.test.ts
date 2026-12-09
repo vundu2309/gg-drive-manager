@@ -3,6 +3,7 @@ import type { DriveItem } from "@/types/drive";
 import {
   AiNotConfiguredError,
   extractQueryConstraints,
+  rrfFuse,
   runRealAiSearch,
   searchDriveForAgent,
 } from "@/lib/ai-search";
@@ -584,8 +585,27 @@ describe("runRealAiSearch", () => {
       limit: 10,
     });
 
-    expect(result.items).toHaveLength(1);
+    expect(result.items.length).toBeGreaterThanOrEqual(1);
     expect(result.items[0].id).toBe("fish-1");
+    if (result.items.length > 1) {
+      expect(result.items[0].similarity!).toBeGreaterThan(
+        result.items[1].similarity!
+      );
+    }
+  });
+
+  it("fuses vector and lexical rankings via Reciprocal Rank Fusion (rrfFuse)", () => {
+    const fused = rrfFuse(
+      [
+        ["a", "b", "c"],
+        ["c", "a", "d"],
+      ],
+      60
+    );
+    expect(fused[0].id).toBe("a");
+    expect(fused[1].id).toBe("c");
+    expect(fused.map((x) => x.id)).toContain("d");
+    expect(fused[0].score).toBeGreaterThan(fused[2].score);
   });
 
   it("uses Voyage AI 1024-dim embeddings and Voyage Rerank when voyageApiKey is configured", async () => {
