@@ -385,7 +385,7 @@ export async function POST(request: NextRequest) {
               return last;
             };
             const oldestIdx = findLastMatch(/cũ nhất|lâu nhất|sớm nhất|đầu tiên|oldest|earliest/gi);
-            const newestIdx = findLastMatch(/mới nhất|gần đây|vừa tải|vừa thêm|newest|latest|recent/gi);
+            const newestIdx = findLastMatch(/mới nhất|gần nhất|gần đây|mới thêm|vừa thêm|vừa tải|mới tải|mới up|vừa up|newest|latest|recent/gi);
             const largestIdx = findLastMatch(/nặng nhất|lớn nhất|to nhất|largest|biggest/gi);
             const smallestIdx = findLastMatch(/nhẹ nhất|nhỏ nhất|bé nhất|smallest|lightest/gi);
             if (oldestIdx >= 0) sortSignals.push({ sort: "oldest", idx: oldestIdx });
@@ -393,8 +393,21 @@ export async function POST(request: NextRequest) {
             if (largestIdx >= 0) sortSignals.push({ sort: "largest", idx: largestIdx });
             if (smallestIdx >= 0) sortSignals.push({ sort: "smallest", idx: smallestIdx });
             sortSignals.sort((a, b) => b.idx - a.idx);
-            const inferredSort: "relevance" | "oldest" | "newest" | "largest" | "smallest" =
-              sortSignals[0]?.sort ?? "relevance";
+            const inferredSort = (sortSignals[0]?.sort ?? "relevance") as
+              | "relevance"
+              | "oldest"
+              | "newest"
+              | "largest"
+              | "smallest";
+
+            const countMatch = userQuery.match(
+              /\b(\d{1,2})\s*(?:ảnh|hình|video|clip|tệp|file|mục|cái)\b/i
+            );
+            const inferredLimit = countMatch
+              ? Math.max(1, Math.min(20, parseInt(countMatch[1], 10)))
+              : inferredSort !== "relevance" && /\b(?:ảnh|video|tệp|file)\s+(?:mới nhất|gần nhất|cũ nhất|nặng nhất|nhẹ nhất)\b/i.test(userQuery)
+                ? 1
+                : 8;
 
             let searchRes = await searchDriveForAgent({
               query: effectiveQuery,
@@ -402,7 +415,7 @@ export async function POST(request: NextRequest) {
               userEmail,
               fileType: inferredType,
               sortBy: inferredSort,
-              limit: 8,
+              limit: inferredLimit,
             });
             let fellBackFromTypeFilter = false;
             // If user asked for "hình ảnh ..." (image) and Drive has 0 matching images (e.g. content is in videos),
@@ -482,14 +495,19 @@ export async function POST(request: NextRequest) {
                     !f.cachedExcerpt.startsWith("[Voyage Multimodal")
                 );
                 const descPart = hasRealCaption
-                  ? ` — Mô tả riêng của tệp này: ${f.cachedExcerpt!.slice(0, 500)}`
+                  ? ` — Mô tả riêng của tệp này: ${f.cachedExcerpt!.slice(0, 260)}`
                   : ` — Mô tả: (Chưa có mô tả nội dung — KHÔNG tự đoán hay lấy mô tả của tệp khác)`;
-                return `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, ngày: ${f.modifiedTime.slice(0, 10)}, độ khớp: ${f.similarity ?? 0}%)${descPart}`;
+                const timeStr = f.modifiedTime.replace("T", " ").slice(0, 19);
+                return `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, thời gian: ${timeStr}, độ khớp: ${f.similarity ?? 0}%)${descPart}`;
               });
               const typeNote = fellBackFromTypeFilter
                 ? ` — Lưu ý: Không tìm thấy tệp loại "${inferredType}", dưới đây là các tệp loại khác có nội dung khớp trong Google Drive`
                 : "";
-              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp, ${sortNote}${typeNote})]\n${lines.join("\n")}`;
+              const sortDirective =
+                inferredSort !== "relevance"
+                  ? " (Danh sách ĐÃ được hệ thống sắp xếp chính xác theo yêu cầu — tệp số 1 CHÍNH LÀ kết quả đúng nhất, hãy trả lời thẳng tên tệp đó và KHÔNG hỏi ngược lại người dùng cung cấp tên tệp!)"
+                  : "";
+              preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp, ${sortNote}${typeNote})${sortDirective}]\n${lines.join("\n")}`;
             } else {
               preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp): KHÔNG TÌM THẤY tệp nào khớp với yêu cầu này trong Google Drive của người dùng. Hãy thông báo rõ ràng rằng hiện không tìm thấy tệp phù hợp trong kho Drive, TUYỆT ĐỐI KHÔNG hướng dẫn tìm kiếm trên Google Images hay bất kỳ trang web bên ngoài nào.]`;
             }
