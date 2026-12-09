@@ -446,6 +446,52 @@ export const supabaseStore = {
     );
   },
 
+  async matchDriveFilesLexical(
+    email: string,
+    embedModel: string,
+    query: string,
+    includeTrash = false,
+    matchCount = 40,
+    filters?: {
+      mimePrefix?: string | null;
+      modifiedFrom?: string | null;
+      modifiedTo?: string | null;
+    }
+  ): Promise<
+    Array<{ fileId: string; score: number; contentExcerpt: string | null }>
+  > {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !query.trim()) return [];
+
+    const { data, error } = await db.rpc("match_drive_files_lexical", {
+      p_user_email: normalizeEmail(email),
+      p_embed_model: embedModel,
+      p_query: query.trim(),
+      p_include_trash: includeTrash,
+      p_match_count: matchCount,
+      p_mime_prefix: filters?.mimePrefix ?? null,
+      p_modified_from: filters?.modifiedFrom ?? null,
+      p_modified_to: filters?.modifiedTo ?? null,
+    });
+
+    if (error || !Array.isArray(data)) {
+      if (error) console.error("Supabase match_drive_files_lexical RPC error:", error);
+      return [];
+    }
+
+    return data.map(
+      (row: {
+        file_id: string;
+        score: number;
+        content_excerpt?: string | null;
+      }) => ({
+        fileId: String(row.file_id),
+        score: Math.max(0, Number(row.score) || 0),
+        contentExcerpt: row.content_excerpt ? String(row.content_excerpt) : null,
+      })
+    );
+  },
+
   async updateContentExcerpt(
     email: string,
     embedModel: string,

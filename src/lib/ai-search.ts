@@ -55,13 +55,14 @@ function normalizeSearchText(input: string): string {
     .trim();
 }
 
+// Keep media/file-type words ("video", "anh", "hinh", "pdf", "mp4", "image", "photo")
+// OUT of lexical stop words so filenames containing them retain lexical ranking signal.
 const LEXICAL_STOP_WORDS = new Set([
   "tim", "kiem", "file", "files", "tep", "tap", "tin", "cac", "nhung", "cua",
   "toi", "cho", "ve", "co", "trong", "nay", "va", "hoac", "hay", "giup", "xem",
-  "tat", "ca", "lien", "quan", "toi", "den", "la", "gi", "khong", "moi", "nhat",
-  "gan", "day", "lon", "nang", "nho", "nhe", "video", "anh", "hinh", "pdf",
-  "mp4", "image", "photo", "folder", "thu", "muc", "find", "search", "show",
-  "me", "my", "all", "the", "with", "about", "for", "and",
+  "tat", "ca", "lien", "quan", "den", "la", "gi", "khong", "moi", "nhat",
+  "gan", "day", "lon", "nang", "nho", "nhe", "folder", "thu", "muc", "find",
+  "search", "show", "me", "my", "all", "the", "with", "about", "for", "and",
 ]);
 
 function computeLexicalScore(
@@ -1193,16 +1194,48 @@ export async function searchDriveForAgent(params: {
       .sort((a, b) => b.similarity - a.similarity)
       .map((e) => e.file.id);
 
-    const lexicalRanked = filtered
-      .map((entry) => ({
-        id: entry.file.id,
-        lex: computeLexicalScore(query, entry.file, cachedExcerpts.get(entry.file.id)),
-      }))
-      .filter((e) => e.lex > 0)
-      .sort((a, b) => b.lex - a.lex);
-    const lexicalList = lexicalRanked.map((e) => e.id);
-
     const byId = new Map(filtered.map((e) => [e.file.id, e]));
+    let lexicalList: string[] = [];
+
+    // Prefer Postgres pg_trgm + tsvector RPC when Supabase is configured; fall back to in-memory computeLexicalScore
+    if (userEmail && supabaseStore.isConfigured() && query.trim()) {
+      const embedModelKey = getEmbedModelKey(cfg);
+      const pgLex = await supabaseStore.matchDriveFilesLexical(
+        userEmail,
+        embedModelKey,
+        query,
+        includeTrash,
+        RRF_RERANK_TOP_N
+      );
+      for (const row of pgLex) {
+        if (byId.has(row.fileId)) {
+          lexicalList.push(row.fileId);
+          if (
+            row.contentExcerpt &&
+            !row.contentExcerpt.startsWith("[Voyage Multimodal") &&
+            !cachedExcerpts.has(row.fileId)
+          ) {
+            cachedExcerpts.set(row.fileId, row.contentExcerpt);
+          }
+        }
+      }
+    }
+
+    if (lexicalList.length === 0) {
+      lexicalList = filtered
+        .map((entry) => ({
+          id: entry.file.id,
+          lex: computeLexicalScore(
+            query,
+            entry.file,
+            cachedExcerpts.get(entry.file.id)
+          ),
+        }))
+        .filter((e) => e.lex > 0)
+        .sort((a, b) => b.lex - a.lex)
+        .map((e) => e.id);
+    }
+
     const fused = rrfFuse(
       [vectorList, lexicalList].filter((l) => l.length > 0),
       RRF_K

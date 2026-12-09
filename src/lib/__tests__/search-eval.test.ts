@@ -28,6 +28,7 @@ vi.mock("@/lib/supabase-store", () => ({
     getExistingExcerptsMap: vi.fn().mockResolvedValue(new Map()),
     upsertDriveEmbeddings: vi.fn().mockResolvedValue(0),
     matchDriveFilesByVector: vi.fn().mockResolvedValue([]),
+    matchDriveFilesLexical: vi.fn().mockResolvedValue([]),
   },
 }));
 
