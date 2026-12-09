@@ -45,6 +45,19 @@ async function getDriveClient(): Promise<drive_v3.Drive | null> {
   return google.drive({ version: "v3", auth });
 }
 
+async function getDriveClientWithToken(): Promise<{
+  drive: drive_v3.Drive;
+  accessToken?: string;
+} | null> {
+  const auth = await getAuthenticatedOAuthClient();
+  if (!auth) return null;
+  const accessToken =
+    typeof auth.credentials.access_token === "string"
+      ? auth.credentials.access_token
+      : undefined;
+  return { drive: google.drive({ version: "v3", auth }), accessToken };
+}
+
 function escapeDriveQuery(str: string): string {
   return str.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
@@ -57,22 +70,58 @@ function upscaleGoogleThumbnail(url: string): string {
 }
 
 async function fetchThumbnailBytes(
-  thumbnailLink: string
+  thumbnailLink: string,
+  accessToken?: string
 ): Promise<{ buf: Buffer; contentType: string } | null> {
   const highRes = upscaleGoogleThumbnail(thumbnailLink);
   const urls = highRes !== thumbnailLink ? [highRes, thumbnailLink] : [thumbnailLink];
   for (const url of urls) {
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-      if (!res.ok) continue;
-      const buf = Buffer.from(await res.arrayBuffer());
-      const contentType = res.headers.get("content-type") || "image/jpeg";
-      if (buf.length > 0 && buf.length <= 2_500_000) {
-        return { buf, contentType };
+    const attempts: Array<HeadersInit | undefined> = accessToken
+      ? [undefined, { Authorization: `Bearer ${accessToken}` }]
+      : [undefined];
+    for (const headers of attempts) {
+      try {
+        const res = await fetch(url, {
+          headers,
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) continue;
+        const contentType = res.headers.get("content-type") || "image/jpeg";
+        if (!contentType.toLowerCase().startsWith("image/")) continue;
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 0 && buf.length <= 2_500_000) {
+          return { buf, contentType };
+        }
+      } catch {
+        // Try next attempt / fallback URL
       }
-    } catch {
-      // Try fallback URL
     }
+  }
+  return null;
+}
+
+async function resolveFreshThumbnailBytes(
+  drive: drive_v3.Drive,
+  item: DriveItem,
+  accessToken?: string
+): Promise<{ buf: Buffer; contentType: string } | null> {
+  if (item.thumbnailLink) {
+    const thumb = await fetchThumbnailBytes(item.thumbnailLink, accessToken);
+    if (thumb) return thumb;
+  }
+  // Google Drive files.list occasionally omits or returns stale thumbnailLink; re-fetch on demand
+  try {
+    const meta = await drive.files.get({
+      fileId: item.id,
+      fields: "thumbnailLink",
+      supportsAllDrives: true,
+    });
+    const freshLink = meta.data.thumbnailLink;
+    if (freshLink && freshLink !== item.thumbnailLink) {
+      return await fetchThumbnailBytes(freshLink, accessToken);
+    }
+  } catch {
+    // Ignore metadata refresh errors
   }
   return null;
 }
@@ -440,19 +489,18 @@ export const driveService = {
         }
       }
 
-      const drive = await getDriveClient();
-      if (!drive) return null;
+      const ctx = await getDriveClientWithToken();
+      if (!ctx) return null;
+      const { drive, accessToken } = ctx;
 
       try {
-        if (item.thumbnailLink) {
-          const thumb = await fetchThumbnailBytes(item.thumbnailLink);
-          if (thumb) {
-            return {
-              mimeType: thumb.contentType,
-              base64: thumb.buf.toString("base64"),
-              kind: "image",
-            };
-          }
+        const thumb = await resolveFreshThumbnailBytes(drive, item, accessToken);
+        if (thumb) {
+          return {
+            mimeType: thumb.contentType,
+            base64: thumb.buf.toString("base64"),
+            kind: "image",
+          };
         }
 
         if (item.size > 0 && item.size <= 3_000_000) {
@@ -475,8 +523,9 @@ export const driveService = {
 
     // 2. Videos: <= 15 MB send full video to Gemini; > 15 MB send thumbnail
     if (mime.startsWith("video/")) {
-      const drive = await getDriveClient();
-      if (!drive) return null;
+      const ctx = await getDriveClientWithToken();
+      if (!ctx) return null;
+      const { drive, accessToken } = ctx;
 
       const MAX_INLINE_VIDEO_BYTES = 15 * 1024 * 1024;
       try {
@@ -500,16 +549,17 @@ export const driveService = {
         }
 
         // Video thumbnail fallback (or preferred for Voyage Multimodal / Ollama / OpenAI)
-        if (item.thumbnailLink) {
-          const thumb = await fetchThumbnailBytes(item.thumbnailLink);
-          if (thumb) {
-            return {
-              mimeType: thumb.contentType,
-              base64: thumb.buf.toString("base64"),
-              kind: "video-thumbnail",
-            };
-          }
+        const thumb = await resolveFreshThumbnailBytes(drive, item, accessToken);
+        if (thumb) {
+          return {
+            mimeType: thumb.contentType,
+            base64: thumb.buf.toString("base64"),
+            kind: "video-thumbnail",
+          };
         }
+        console.warn(
+          `[readMediaForAi] No thumbnail available for video "${item.name}" (${item.id}), hasListThumb=${Boolean(item.thumbnailLink)}`
+        );
       } catch {
         return null;
       }
