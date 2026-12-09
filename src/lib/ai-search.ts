@@ -757,6 +757,51 @@ export async function syncDriveEmbeddingsIndex(
   };
 }
 
+export function buildRerankDocumentText(
+  item: DriveItem,
+  cachedExcerpt?: string
+): string {
+  const base = buildFileDocumentText(item);
+  const cleanExcerpt = cachedExcerpt?.trim();
+  if (
+    cleanExcerpt &&
+    !cleanExcerpt.startsWith("[Voyage Multimodal") &&
+    !base.includes(cleanExcerpt.slice(0, 80))
+  ) {
+    return `${base}\nMô tả/Nội dung: ${cleanExcerpt.slice(0, 1500)}`;
+  }
+  return base;
+}
+
+export function buildMediaCaptionPrompt(
+  item: DriveItem,
+  media: Pick<LoadedMediaForAi, "kind">,
+  options?: { detailed?: boolean; question?: string }
+): string {
+  const isDetailed = Boolean(options?.detailed);
+  const bilingualKeywordRule =
+    "(5) Cuối cùng thêm dòng `Từ khóa (VN/EN): ...` gồm 6-10 từ khóa tìm kiếm quan trọng bằng cả tiếng Việt và tiếng Anh.";
+
+  const kindPrompt = isDetailed
+    ? media.kind === "video"
+      ? `Hãy xem thật kỹ video này (hình ảnh, hành động và âm thanh nếu có) và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng/chủ thể chính & ngoại hình/biểu cảm/hành động, (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh & đồ vật xung quanh, (4) Toàn bộ chữ/logo/âm thanh nổi bật (nếu có), ${bilingualKeywordRule}`
+      : media.kind === "video-thumbnail"
+        ? `Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng/chủ thể chính & biểu cảm/tư thế, (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh & đồ vật xung quanh, (4) Toàn bộ chữ/logo nhìn thấy (nếu có), ${bilingualKeywordRule}`
+        : `Hãy quan sát thật kỹ hình ảnh này và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng/chủ thể chính, ngoại hình, biểu cảm/hành động, (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật xung quanh, phong cách, (4) Toàn bộ chữ/caption nhìn thấy trong ảnh (nếu có), ${bilingualKeywordRule}`
+    : media.kind === "video"
+      ? `Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Đối tượng/chủ thể chính (số lượng, ngoại hình, trang phục, hành động), (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật, phong cách (thật/3D/hoạt hình), (4) Toàn bộ chữ/logo hoặc âm thanh nhìn/nghe thấy (nếu có), ${bilingualKeywordRule}`
+      : media.kind === "video-thumbnail"
+        ? `Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Đối tượng/chủ thể chính (số lượng, ngoại hình, hành động), (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật xung quanh, phong cách (ảnh thật/3D/hoạt hình), (4) Toàn bộ chữ/logo nhìn thấy (nếu có), ${bilingualKeywordRule}`
+        : `Hãy quan sát kỹ hình ảnh này và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Đối tượng/chủ thể chính (ngoại hình, trang phục, hành động), (2) Màu sắc chủ đạo & ánh sáng, (3) Bối cảnh, đồ vật xung quanh, phong cách (ảnh thật/3D/hoạt hình/meme), (4) Toàn bộ chữ/caption nhìn thấy trong ảnh (nếu có), ${bilingualKeywordRule}`;
+
+  if (options?.question) {
+    return isDetailed
+      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ hình ảnh và TRẢ LỜI TRỰC TIẾP, CHI TIẾT, CỤ THỂ câu hỏi của người dùng bằng tiếng Việt (không né tránh, không lặp lại chung chung): "${options.question}"`
+      : `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`;
+  }
+  return `Tên tệp: "${item.name}". ${kindPrompt}`;
+}
+
 async function captionMediaWithAi(
   item: DriveItem,
   media: LoadedMediaForAi,
@@ -764,24 +809,8 @@ async function captionMediaWithAi(
   options?: { detailed?: boolean; question?: string }
 ): Promise<string | null> {
   const isDetailed = Boolean(options?.detailed);
-  const kindPrompt = isDetailed
-    ? media.kind === "video"
-      ? "Hãy xem thật kỹ video này (hình ảnh, hành động và âm thanh nếu có) và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Chủ thể chính & ngoại hình/biểu cảm, (2) Diễn biến/hành động, (3) Bối cảnh, ánh sáng, màu sắc, (4) Chữ/âm thanh nổi bật (nếu có)."
-      : media.kind === "video-thumbnail"
-        ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT bằng tiếng Việt: chủ thể chính, biểu cảm/tư thế, đồ vật xung quanh, bối cảnh, màu sắc và chữ xuất hiện (nếu có)."
-        : "Hãy quan sát thật kỹ hình ảnh này và mô tả CHI TIẾT bằng tiếng Việt theo các ý: (1) Đối tượng chính, ngoại hình, biểu cảm/hành động, (2) Các chi tiết nhỏ nổi bật xung quanh, (3) Bối cảnh, màu sắc, ánh sáng, (4) Toàn bộ chữ/caption xuất hiện trong ảnh (nếu có)."
-    : media.kind === "video"
-      ? "Hãy xem kỹ video này (cả hình ảnh và âm thanh nếu có) và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (số lượng, ngoại hình, trang phục, biểu cảm, tư thế), (2) Hành động/diễn biến cụ thể, (3) Bối cảnh, đồ vật, màu sắc, phong cách (thật/3D/hoạt hình), (4) Chữ hoặc âm thanh nổi bật (nếu có)."
-      : media.kind === "video-thumbnail"
-        ? "Đây là ảnh đại diện (thumbnail) của một video. Hãy mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (số lượng, ngoại hình, trang phục/đặc điểm, biểu cảm, tư thế), (2) Hành động cụ thể đang diễn ra trong khung hình, (3) Bối cảnh, đồ vật xung quanh, màu sắc, ánh sáng, phong cách (ảnh thật/3D/hoạt hình), (4) Toàn bộ chữ/logo xuất hiện (nếu có)."
-        : "Hãy quan sát kỹ hình ảnh này và mô tả CHI TIẾT, KHÁCH QUAN trong 4-5 câu bằng tiếng Việt để lập chỉ mục tìm kiếm chính xác: (1) Chủ thể chính (ngoại hình, trang phục, biểu cảm, tư thế), (2) Hành động hoặc nội dung chính, (3) Bối cảnh, đồ vật xung quanh, màu sắc, phong cách (ảnh thật/3D/hoạt hình/meme), (4) Toàn bộ chữ/caption xuất hiện trong ảnh (nếu có).";
-
-  const fullPrompt = options?.question
-    ? isDetailed
-      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ hình ảnh và TRẢ LỜI TRỰC TIẾP, CHI TIẾT, CỤ THỂ câu hỏi của người dùng bằng tiếng Việt (không né tránh, không lặp lại chung chung): "${options.question}"`
-      : `Tên tệp: "${item.name}". ${kindPrompt}\nCâu hỏi cụ thể của người dùng: ${options.question}`
-    : `Tên tệp: "${item.name}". ${kindPrompt}`;
-  const maxTokens = isDetailed ? 750 : 450;
+  const fullPrompt = buildMediaCaptionPrompt(item, media, options);
+  const maxTokens = isDetailed ? 750 : 500;
 
   try {
     if (cfg.provider === "gemini") {
@@ -1404,11 +1433,9 @@ export async function searchDriveForAgent(params: {
       filtered.length > 1
     ) {
       const rerankPool = filtered.slice(0, RRF_RERANK_TOP_N);
-      const documents = rerankPool.map((entry) => {
-        const excerpt = cachedExcerpts.get(entry.file.id);
-        const base = buildFileDocumentText(entry.file);
-        return excerpt ? `${base}\n${excerpt}` : base;
-      });
+      const documents = rerankPool.map((entry) =>
+        buildRerankDocumentText(entry.file, cachedExcerpts.get(entry.file.id))
+      );
       try {
         const rerankRes = await fetch("https://api.voyageai.com/v1/rerank", {
           method: "POST",

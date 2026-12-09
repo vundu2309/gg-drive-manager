@@ -3,6 +3,8 @@ import type { DriveItem } from "@/types/drive";
 import {
   AiNotConfiguredError,
   analyzeQuery,
+  buildMediaCaptionPrompt,
+  buildRerankDocumentText,
   clearQueryAnalysisCache,
   extractQueryConstraints,
   rrfFuse,
@@ -795,5 +797,37 @@ describe("runRealAiSearch", () => {
     expect(llmCalls).toBe(2);
     expect(fallback.source).toBe("fallback");
     expect(fallback.semantic_query).toBe("tài liệu dự án bí mật");
+  });
+
+  it("buildRerankDocumentText includes name, parent path, and caption/excerpt without duplication", () => {
+    const item: DriveItem = {
+      id: "img-rerank",
+      name: "BeCaCanh_2026.jpg",
+      mimeType: "image/jpeg",
+      isFolder: false,
+      size: 2048,
+      modifiedTime: "2026-12-01T10:00:00.000Z",
+      createdTime: "2026-12-01T10:00:00.000Z",
+      parents: ["ThuCung/BeCa"],
+      starred: false,
+      trashed: false,
+    };
+
+    const doc = buildRerankDocumentText(
+      item,
+      "Bể cá thủy sinh với cá neon màu xanh đỏ và cây rêu xanh."
+    );
+    expect(doc).toContain("BeCaCanh_2026.jpg");
+    expect(doc).toContain("Thu Cung Be Ca");
+    expect(doc).toContain("Hình ảnh");
+    expect(doc).toContain("Bể cá thủy sinh với cá neon màu xanh đỏ");
+
+    const prompt = buildMediaCaptionPrompt(item, { kind: "image" });
+    expect(prompt).toContain("Đối tượng");
+    expect(prompt).toContain("Màu sắc");
+    expect(prompt).toContain("Bối cảnh");
+    expect(prompt).toContain("chữ");
+    expect(prompt).toContain("Từ khóa (VN/EN)");
+    expect(prompt).toContain("tiếng Việt và tiếng Anh");
   });
 });
