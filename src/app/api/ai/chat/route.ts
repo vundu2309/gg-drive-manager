@@ -231,20 +231,34 @@ export async function POST(request: NextRequest) {
           );
 
           // Check if user wants to UPDATE/CORRECT a file's stored description
-          // Supports both explicit ("sửa mô tả <file> thành ...") and natural follow-ups ("sai rồi, đó là con mèo")
-          const explicitUpdateMatch = userQuery.match(
-            /(?:sửa|chỉnh sửa|cập nhật|đổi|đặt lại|ghi nhận lại)\s+(?:mô tả|nội dung)[^:]*?(?:thành|là|:)\s*(.+)$/i
-          );
-          const naturalCorrectionMatch = !explicitUpdateMatch
+          // Supports explicit ("sửa mô tả <file> thành ...") and clear follow-up corrections ("sai rồi, đó là con mèo")
+          // NEVER trigger on questions (e.g. "video trên là gì?", "ảnh đó là cái gì?")
+          const isQuestionTurn =
+            /[?？]\s*$/.test(userQuery.trim()) ||
+            /\b(?:là gì|cái gì|như thế nào|ra sao|có nội dung gì|nói về gì|có phải)\b/i.test(
+              userQuery
+            );
+          const explicitUpdateMatch = !isQuestionTurn
             ? userQuery.match(
-                /(?:(?:sai rồi|nhầm rồi|không đúng|ko đúng|không phải[^,.:]*|ko phải[^,.:]*)[,.:;\s-]*(?:(?:đây|đó|nó|ảnh này|ảnh đó|ảnh trên|video này|video đó|video trên|tệp này|tệp đó|thực ra|thực tế)\s+)?(?:là\s+)?|(?:ảnh trên|ảnh đó|ảnh này|hình trên|hình đó|hình này|video trên|video đó|video này|tệp trên|tệp đó|tệp này)\s+(?:thực ra\s+|thực tế\s+)?là\s+)(.+)$/i
+                /(?:sửa|chỉnh sửa|cập nhật|đổi|đặt lại|ghi nhận lại)\s+(?:mô tả|nội dung)[^:]*?(?:thành|là|:)\s*(.+)$/i
               )
             : null;
-          const correctionDesc = (
+          const naturalCorrectionMatch =
+            !isQuestionTurn && !explicitUpdateMatch
+              ? userQuery.match(
+                  /(?:(?:sai rồi|nhầm rồi|không đúng|ko đúng|không phải[^,.:]*|ko phải[^,.:]*)[,.:;\s-]*(?:(?:đây|đó|nó|ảnh này|ảnh đó|ảnh trên|video này|video đó|video trên|tệp này|tệp đó|thực ra|thực tế)\s+)?(?:là\s+)?|(?:ảnh trên|ảnh đó|ảnh này|hình trên|hình đó|hình này|video trên|video đó|video này|tệp trên|tệp đó|tệp này)\s+(?:thực ra\s+|thực tế\s+)?là\s+)(.+)$/i
+                )
+              : null;
+          const rawCorrectionDesc = (
             explicitUpdateMatch?.[1] || naturalCorrectionMatch?.[1] || ""
           )
             .trim()
             .replace(/^["'“”]+|["'“”]+$/g, "");
+          const correctionDesc =
+            rawCorrectionDesc.length >= 3 &&
+            !/^(?:gì|cái gì|ai|đâu|sao|nào)\b/i.test(rawCorrectionDesc)
+              ? rawCorrectionDesc
+              : "";
 
           // If user gave a natural correction without repeating the filename, resolve target file from recent chat turns
           let targetFileForAction = mentionedFile;
@@ -426,10 +440,16 @@ export async function POST(request: NextRequest) {
                       : inferredSort === "smallest"
                         ? "sắp xếp từ NHẸ NHẤT đến nặng nhất"
                         : "sắp xếp theo độ liên quan";
-              const lines = enrichedItems.map(
-                (f, i) =>
-                  `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, ngày: ${f.modifiedTime.slice(0, 10)}, độ khớp: ${f.similarity ?? 0}%)${f.cachedExcerpt && !f.cachedExcerpt.startsWith("[Voyage Multimodal") ? ` — Mô tả: ${f.cachedExcerpt.slice(0, 500)}` : ""}`
-              );
+              const lines = enrichedItems.map((f, i) => {
+                const hasRealCaption = Boolean(
+                  f.cachedExcerpt &&
+                    !f.cachedExcerpt.startsWith("[Voyage Multimodal")
+                );
+                const descPart = hasRealCaption
+                  ? ` — Mô tả riêng của tệp này: ${f.cachedExcerpt!.slice(0, 500)}`
+                  : ` — Mô tả: (Chưa có mô tả nội dung — KHÔNG tự đoán hay lấy mô tả của tệp khác)`;
+                return `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, ngày: ${f.modifiedTime.slice(0, 10)}, độ khớp: ${f.similarity ?? 0}%)${descPart}`;
+              });
               preFetchedContextBlock = `\n\n[Kết quả tìm kiếm từ Google Drive (tổng ${allFiles.length} tệp, ${sortNote})]\n${lines.join("\n")}`;
             }
           }
@@ -477,6 +497,7 @@ Hãy trò chuyện tự nhiên, lịch sự và đầy đủ câu cú bằng ti�
 Quy tắc bắt buộc khi trả lời về tệp:
 - CHỈ liệt kê tệp nào có tên hoặc mô tả THỰC SỰ KHỚP ĐÚNG chủ đề người dùng hỏi. Nếu các tệp ứng viên KHÔNG đúng chủ đề (ví dụ hỏi con cừu nhưng ứng viên chỉ quay bể cá), HÃY TRẢ LỜI RÕ LÀ KHÔNG TÌM THẤY — TUYỆT ĐỐI KHÔNG đưa tệp sai chủ đề!
 - Khi có tệp khớp, hãy viết một câu trả lời ngắn gọn, tự nhiên (có kèm tên tệp chính xác, ví dụ \`s-l1200.png\`, và tóm tắt ngắn nội dung của tệp đó) để người dùng dễ hiểu và giao diện tự hiển thị thẻ mở tệp bên dưới.
+- TUYỆT ĐỐI KHÔNG tự bịa nội dung hoặc sao chép mô tả của tệp này gán sang tệp khác. Nếu tệp ghi \`Chưa có mô tả nội dung\`, hãy nói rõ là tệp đó chưa được phân tích mô tả (không dùng mô tả của tệp khác trong hội thoại hay danh sách).
 - KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
