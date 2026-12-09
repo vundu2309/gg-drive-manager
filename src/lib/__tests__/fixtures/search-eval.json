@@ -1,0 +1,537 @@
+{
+  "files": [
+    {
+      "id": "f-folder-hopdong",
+      "name": "HopDong",
+      "mimeType": "application/vnd.google-apps.folder",
+      "isFolder": true,
+      "size": 0,
+      "modifiedTime": "2026-01-10T08:00:00Z",
+      "path": "/TaiLieu/HopDong",
+      "excerpt": ""
+    },
+    {
+      "id": "f-folder-hoadon",
+      "name": "HoaDon_2026",
+      "mimeType": "application/vnd.google-apps.folder",
+      "isFolder": true,
+      "size": 0,
+      "modifiedTime": "2026-02-01T08:00:00Z",
+      "path": "/TaiChinh/HoaDon_2026",
+      "excerpt": ""
+    },
+    {
+      "id": "f-hopdong-nha",
+      "name": "HopDong_ThueNha_2026.pdf",
+      "mimeType": "application/pdf",
+      "isFolder": false,
+      "size": 1450000,
+      "modifiedTime": "2026-02-15T10:30:00Z",
+      "path": "/TaiLieu/HopDong",
+      "excerpt": "Hợp đồng thuê căn hộ chung cư quận 7 thời hạn 12 tháng, tiền đặt cọc 2 tháng, giá thuê 15 triệu đồng mỗi tháng."
+    },
+    {
+      "id": "f-hopdong-laodong",
+      "name": "HopDongLaoDong_NhanVien.docx",
+      "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "isFolder": false,
+      "size": 420000,
+      "modifiedTime": "2026-03-01T09:15:00Z",
+      "path": "/TaiLieu/HopDong",
+      "excerpt": "Hợp đồng lao động chính thức vị trí Kỹ sư Phần mềm Frontend, mức lương thử việc 85%, làm việc hybrid tại TP.HCM."
+    },
+    {
+      "id": "f-baocao-q1",
+      "name": "baoCaoTaiChinhQ1.pdf",
+      "mimeType": "application/pdf",
+      "isFolder": false,
+      "size": 3200000,
+      "modifiedTime": "2026-04-05T14:00:00Z",
+      "path": "/TaiChinh/BaoCao",
+      "excerpt": "Báo cáo doanh thu quý 1 năm 2026 tăng trưởng 24% so với cùng kỳ, lợi nhuận ròng đạt 4.2 tỷ đồng, chi phí vận hành giảm 8%."
+    },
+    {
+      "id": "f-baocao-excel",
+      "name": "bang_tinh_chi_phi_thang_4.xlsx",
+      "mimeType": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "isFolder": false,
+      "size": 215000,
+      "modifiedTime": "2026-04-28T16:45:00Z",
+      "path": "/TaiChinh/BaoCao",
+      "excerpt": "Bảng tổng hợp chi phí văn phòng, tiền điện nước, cloud server AWS và lương nhân sự tháng 4 năm 2026."
+    },
+    {
+      "id": "f-pdf-huongdan",
+      "name": "pdf_huong_dan_su_dung_may_in.pdf",
+      "mimeType": "application/pdf",
+      "isFolder": false,
+      "size": 5800000,
+      "modifiedTime": "2025-11-12T07:20:00Z",
+      "path": "/TaiLieu/HuongDan",
+      "excerpt": "Tài liệu hướng dẫn cài đặt driver, kết nối Wi-Fi và thay hộp mực cho máy in laser văn phòng HP LaserJet."
+    },
+    {
+      "id": "f-hoadon-dien",
+      "name": "bien_lai_tien_dien_thang_5.pdf",
+      "mimeType": "application/pdf",
+      "isFolder": false,
+      "size": 180000,
+      "modifiedTime": "2026-05-10T11:00:00Z",
+      "path": "/TaiChinh/HoaDon_2026",
+      "excerpt": "Biên lai thanh toán tiền điện EVN tháng 5 năm 2026, tổng số tiền 1.250.000 VNĐ."
+    },
+    {
+      "id": "f-hoadon-cafe",
+      "name": "receipt_coffee_20260518.jpg",
+      "mimeType": "image/jpeg",
+      "isFolder": false,
+      "size": 450000,
+      "modifiedTime": "2026-05-18T08:15:00Z",
+      "path": "/TaiChinh/HoaDon_2026",
+      "excerpt": "Ảnh chụp hóa đơn thanh toán tại quán cà phê Highlands Coffee gồm 2 ly trà sen vàng và 1 bánh mì, tổng cộng 135.000 đồng."
+    },
+    {
+      "id": "f-anh-meo-sua",
+      "name": "meme_712_cute.jpg",
+      "mimeType": "image/jpeg",
+      "isFolder": false,
+      "size": 85000,
+      "modifiedTime": "2026-05-20T09:00:00Z",
+      "path": "/Anh/ThuCung",
+      "excerpt": "Ảnh chụp một chú mèo con lông đen đang uống sữa từ chiếc bát trên tấm chăn màu xanh dương, mặt dính đầy sữa trắng rất hài hước."
+    },
+    {
+      "id": "f-anh-meo-trang",
+      "name": "beluga_portrait.png",
+      "mimeType": "image/png",
+      "isFolder": false,
+      "size": 310000,
+      "modifiedTime": "2026-05-21T10:00:00Z",
+      "path": "/Anh/ThuCung",
+      "excerpt": "Chú mèo lông trắng có đốm xám trên đầu với biểu cảm mỉm cười lịch sự, meme nổi tiếng trên mạng xã hội."
+    },
+    {
+      "id": "f-anh-cho-vang",
+      "name": "golden_retriever_park.jpg",
+      "mimeType": "image/jpeg",
+      "isFolder": false,
+      "size": 2400000,
+      "modifiedTime": "2026-05-22T15:30:00Z",
+      "path": "/Anh/ThuCung",
+      "excerpt": "Một chú chó Golden Retriever lông vàng đang chạy đuổi theo quả bóng tennis trên bãi cỏ xanh trong công viên nắng đẹp."
+    },
+    {
+      "id": "f-anh-cuoi-dalat",
+      "name": "anh_cuoi_dalat_hoang_hon.jpg",
+      "mimeType": "image/jpeg",
+      "isFolder": false,
+      "size": 4800000,
+      "modifiedTime": "2026-06-01T17:45:00Z",
+      "path": "/Anh/DuLich",
+      "excerpt": "Cặp đôi cô dâu chú rể đứng giữa rừng thông Đà Lạt lúc hoàng hôn với ánh nắng vàng ấm áp."
+    },
+    {
+      "id": "f-anh-phuquoc",
+      "name": "IMG_20260610_1802.jpg",
+      "mimeType": "image/jpeg",
+      "isFolder": false,
+      "size": 3900000,
+      "modifiedTime": "2026-06-10T18:02:00Z",
+      "path": "/Anh/DuLich",
+      "excerpt": "Cảnh hoàng hôn đỏ rực trên bãi biển Phú Quốc với hàng dừa nghiêng bóng và những con thuyền đánh cá ngoài khơi."
+    },
+    {
+      "id": "f-hinh-nen-nui",
+      "name": "hinh_nen_thien_nhien_4k.png",
+      "mimeType": "image/png",
+      "isFolder": false,
+      "size": 8500000,
+      "modifiedTime": "2026-06-12T12:00:00Z",
+      "path": "/Anh/Wallpapers",
+      "excerpt": "Phong cảnh dãy núi tuyết hùng vĩ phản chiếu xuống mặt hồ xanh ngọc bích dưới bầu trời trong xanh."
+    },
+    {
+      "id": "f-anh-bang-trang",
+      "name": "whiteboard_system_arch.png",
+      "mimeType": "image/png",
+      "isFolder": false,
+      "size": 1100000,
+      "modifiedTime": "2026-06-15T11:20:00Z",
+      "path": "/DuAn/DriveFlow",
+      "excerpt": "Ảnh chụp bảng trắng vẽ sơ đồ kiến trúc hệ thống microservices gồm API Gateway, Redis Cache, Postgres pgvector và Worker Queue."
+    },
+    {
+      "id": "f-video-ca-canh",
+      "name": "PXL_20260616_1108.mp4",
+      "mimeType": "video/mp4",
+      "isFolder": false,
+      "size": 34000000,
+      "modifiedTime": "2026-06-16T11:08:00Z",
+      "path": "/Video/ThuCung",
+      "excerpt": "Bối cảnh bể cá cảnh thủy sinh trong nhà có cát trắng, đá và cây thủy sinh, đàn cá nhỏ màu đỏ hồng bơi lội gần mặt nước."
+    },
+    {
+      "id": "f-video-ca-koi",
+      "name": "PXL_20260616_1518.mp4",
+      "mimeType": "video/mp4",
+      "isFolder": false,
+      "size": 88000000,
+      "modifiedTime": "2026-06-16T15:18:00Z",
+      "path": "/Video/ThuCung",
+      "excerpt": "Hồ cá Koi ngoài trời với những chú cá màu cam trắng bơi quanh hòn non bộ và thác nước nhỏ."
+    },
+    {
+      "id": "f-video-gioithieu",
+      "name": "video_gioi_thieu_san_pham_2026.mp4",
+      "mimeType": "video/mp4",
+      "isFolder": false,
+      "size": 125000000,
+      "modifiedTime": "2026-06-20T09:00:00Z",
+      "path": "/Video/Marketing",
+      "excerpt": "Clip quảng cáo ra mắt sản phẩm ứng dụng quản lý tài liệu thông minh với giao diện tối giản và tìm kiếm AI."
+    },
+    {
+      "id": "f-video-pho",
+      "name": "cooking_pho_bo_hanoi.mp4",
+      "mimeType": "video/mp4",
+      "isFolder": false,
+      "size": 62000000,
+      "modifiedTime": "2026-06-22T18:30:00Z",
+      "path": "/Video/AmThuc",
+      "excerpt": "Hướng dẫn nấu phở bò Hà Nội truyền thống từ bước ninh xương bò, nướng gừng hành và chan nước dùng nóng hổi."
+    },
+    {
+      "id": "f-video-sapa",
+      "name": "drone_sapa_ruong_bac_thang.mp4",
+      "mimeType": "video/mp4",
+      "isFolder": false,
+      "size": 195000000,
+      "modifiedTime": "2026-06-25T07:10:00Z",
+      "path": "/Video/DuLich",
+      "excerpt": "Cảnh quay flycam trên cao thung lũng Mường Hoa Sapa mùa lúa chín vàng óng với những thửa ruộng bậc thang uốn lượn."
+    },
+    {
+      "id": "f-video-demo-login",
+      "name": "screen_recording_auth_flow.mp4",
+      "mimeType": "video/mp4",
+      "isFolder": false,
+      "size": 14000000,
+      "modifiedTime": "2026-06-28T20:15:00Z",
+      "path": "/DuAn/DriveFlow",
+      "excerpt": "Video quay màn hình kiểm thử luồng đăng nhập OAuth Google và đăng ký tài khoản bằng tên đăng nhập mật khẩu."
+    },
+    {
+      "id": "f-doc-kehoach",
+      "name": "KeHoachRaMatSanPham.md",
+      "mimeType": "text/markdown",
+      "isFolder": false,
+      "size": 24000,
+      "modifiedTime": "2026-06-29T10:00:00Z",
+      "path": "/DuAn/DriveFlow",
+      "excerpt": "Lộ trình ra mắt phiên bản 2.0 gồm các mốc: kiểm thử bảo mật, tối ưu tìm kiếm hybrid RRF, triển khai Vercel Production."
+    },
+    {
+      "id": "f-code-schema",
+      "name": "database_schema.sql",
+      "mimeType": "text/plain",
+      "isFolder": false,
+      "size": 18500,
+      "modifiedTime": "2026-06-30T14:20:00Z",
+      "path": "/DuAn/DriveFlow",
+      "excerpt": "CREATE TABLE drive_file_embeddings với cột vector(1024) pgvector, index HNSW cosine và chính sách Row Level Security."
+    },
+    {
+      "id": "f-archive-backup",
+      "name": "backup_assets_2026_06.zip",
+      "mimeType": "application/zip",
+      "isFolder": false,
+      "size": 240000000,
+      "modifiedTime": "2026-07-01T02:00:00Z",
+      "path": "/DuAn/DriveFlow/Backups",
+      "excerpt": "Gói nén sao lưu toàn bộ icon SVG, font chữ và tài nguyên thiết kế UI của dự án tháng 6."
+    },
+    {
+      "id": "f-slide-pitch",
+      "name": "PitchDeck_NhaDauTu_Seed.pptx",
+      "mimeType": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "isFolder": false,
+      "size": 11500000,
+      "modifiedTime": "2026-07-02T15:00:00Z",
+      "path": "/TaiLieu/TrinhChieu",
+      "excerpt": "Bài thuyết trình gọi vốn vòng Seed trình bày quy mô thị trường, mô hình doanh thu SaaS và tốc độ tăng trưởng người dùng."
+    },
+    {
+      "id": "f-csv-khachhang",
+      "name": "danh_sach_khach_hang_vip.csv",
+      "mimeType": "text/csv",
+      "isFolder": false,
+      "size": 95000,
+      "modifiedTime": "2026-07-03T09:45:00Z",
+      "path": "/KinhDoanh/CRM",
+      "excerpt": "Danh sách khách hàng doanh nghiệp gói Enterprise kèm email liên hệ, ngày gia hạn và giá trị hợp đồng hàng năm."
+    },
+    {
+      "id": "f-anh-moi-nhat",
+      "name": "coffee_desk_setup.jpg",
+      "mimeType": "image/jpeg",
+      "isFolder": false,
+      "size": 1850000,
+      "modifiedTime": "2026-07-05T08:30:00Z",
+      "path": "/Anh/BanLamViec",
+      "excerpt": "Góc bàn làm việc tối giản với màn hình 4K, bàn phím cơ màu trắng và tách cà phê espresso buổi sáng."
+    }
+  ],
+  "queries": [
+    {
+      "id": "q01",
+      "category": "name",
+      "query": "HopDong_ThueNha_2026",
+      "relevantIds": ["f-hopdong-nha"]
+    },
+    {
+      "id": "q02",
+      "category": "name",
+      "query": "baoCaoTaiChinhQ1",
+      "relevantIds": ["f-baocao-q1"]
+    },
+    {
+      "id": "q03",
+      "category": "name",
+      "query": "video gioi thieu san pham",
+      "relevantIds": ["f-video-gioithieu"]
+    },
+    {
+      "id": "q04",
+      "category": "name",
+      "query": "anh cuoi dalat",
+      "relevantIds": ["f-anh-cuoi-dalat"]
+    },
+    {
+      "id": "q05",
+      "category": "name",
+      "query": "pdf huong dan su dung",
+      "relevantIds": ["f-pdf-huongdan"]
+    },
+    {
+      "id": "q06",
+      "category": "name",
+      "query": "hinh nen thien nhien",
+      "relevantIds": ["f-hinh-nen-nui"]
+    },
+    {
+      "id": "q07",
+      "category": "name",
+      "query": "KeHoachRaMatSanPham",
+      "relevantIds": ["f-doc-kehoach"]
+    },
+    {
+      "id": "q08",
+      "category": "name",
+      "query": "danh sach khach hang vip",
+      "relevantIds": ["f-csv-khachhang"]
+    },
+    {
+      "id": "q09",
+      "category": "content",
+      "query": "hợp đồng thuê căn hộ quận 7 tiền đặt cọc",
+      "relevantIds": ["f-hopdong-nha"]
+    },
+    {
+      "id": "q10",
+      "category": "content",
+      "query": "lợi nhuận ròng quý 1 doanh thu tăng trưởng",
+      "relevantIds": ["f-baocao-q1"]
+    },
+    {
+      "id": "q11",
+      "category": "content",
+      "query": "chi phí cloud server AWS lương nhân sự tháng 4",
+      "relevantIds": ["f-baocao-excel"]
+    },
+    {
+      "id": "q12",
+      "category": "content",
+      "query": "cài đặt driver máy in laser HP thay hộp mực",
+      "relevantIds": ["f-pdf-huongdan"]
+    },
+    {
+      "id": "q13",
+      "category": "content",
+      "query": "biên lai thanh toán tiền điện EVN",
+      "relevantIds": ["f-hoadon-dien"]
+    },
+    {
+      "id": "q14",
+      "category": "content",
+      "query": "gọi vốn vòng Seed mô hình doanh thu SaaS",
+      "relevantIds": ["f-slide-pitch"]
+    },
+    {
+      "id": "q15",
+      "category": "content",
+      "query": "bảng pgvector HNSW Row Level Security SQL",
+      "relevantIds": ["f-code-schema"]
+    },
+    {
+      "id": "q16",
+      "category": "caption",
+      "query": "ảnh con mèo đen mặt dính sữa trắng",
+      "relevantIds": ["f-anh-meo-sua"]
+    },
+    {
+      "id": "q17",
+      "category": "caption",
+      "query": "mèo trắng có đốm xám mỉm cười meme",
+      "relevantIds": ["f-anh-meo-trang"]
+    },
+    {
+      "id": "q18",
+      "category": "caption",
+      "query": "chó vàng chạy đuổi bóng tennis trong công viên",
+      "relevantIds": ["f-anh-cho-vang"]
+    },
+    {
+      "id": "q19",
+      "category": "caption",
+      "query": "hoàng hôn đỏ rực bãi biển Phú Quốc hàng dừa",
+      "relevantIds": ["f-anh-phuquoc"]
+    },
+    {
+      "id": "q20",
+      "category": "caption",
+      "query": "sơ đồ kiến trúc microservices trên bảng trắng",
+      "relevantIds": ["f-anh-bang-trang"]
+    },
+    {
+      "id": "q21",
+      "category": "caption",
+      "query": "hóa đơn Highlands Coffee trà sen vàng",
+      "relevantIds": ["f-hoadon-cafe"]
+    },
+    {
+      "id": "q22",
+      "category": "caption",
+      "query": "bể cá cảnh thủy sinh đàn cá đỏ hồng",
+      "relevantIds": ["f-video-ca-canh"]
+    },
+    {
+      "id": "q23",
+      "category": "caption",
+      "query": "hướng dẫn nấu phở bò Hà Nội ninh xương",
+      "relevantIds": ["f-video-pho"]
+    },
+    {
+      "id": "q24",
+      "category": "caption",
+      "query": "flycam ruộng bậc thang Sapa mùa lúa chín",
+      "relevantIds": ["f-video-sapa"]
+    },
+    {
+      "id": "q25",
+      "category": "unaccented",
+      "query": "hop dong lao dong ky su phan mem frontend",
+      "relevantIds": ["f-hopdong-laodong"]
+    },
+    {
+      "id": "q26",
+      "category": "unaccented",
+      "query": "anh meo con long den uong sua",
+      "relevantIds": ["f-anh-meo-sua"]
+    },
+    {
+      "id": "q27",
+      "category": "unaccented",
+      "query": "video be ca koi ngoai troi non bo",
+      "relevantIds": ["f-video-ca-koi"]
+    },
+    {
+      "id": "q28",
+      "category": "unaccented",
+      "query": "ban lam viec man hinh 4k ban phim co ca phe",
+      "relevantIds": ["f-anh-moi-nhat"]
+    },
+    {
+      "id": "q29",
+      "category": "constraint",
+      "query": "ảnh mới nhất",
+      "fileType": "image",
+      "sortBy": "newest",
+      "limit": 1,
+      "relevantIds": ["f-anh-moi-nhat"]
+    },
+    {
+      "id": "q30",
+      "category": "constraint",
+      "query": "video nặng nhất",
+      "fileType": "video",
+      "sortBy": "largest",
+      "limit": 1,
+      "relevantIds": ["f-video-sapa"]
+    },
+    {
+      "id": "q31",
+      "category": "constraint",
+      "query": "tệp pdf cũ nhất",
+      "fileType": "pdf",
+      "sortBy": "oldest",
+      "limit": 1,
+      "relevantIds": ["f-pdf-huongdan"]
+    },
+    {
+      "id": "q32",
+      "category": "constraint",
+      "query": "tệp nén sao lưu",
+      "fileType": "archive",
+      "limit": 5,
+      "relevantIds": ["f-archive-backup"]
+    },
+    {
+      "id": "q33",
+      "category": "path",
+      "query": "thư mục Backups",
+      "relevantIds": ["f-archive-backup"]
+    },
+    {
+      "id": "q34",
+      "category": "path",
+      "query": "thư mục TrinhChieu",
+      "relevantIds": ["f-slide-pitch"]
+    },
+    {
+      "id": "q35",
+      "category": "path",
+      "query": "thư mục Marketing",
+      "relevantIds": ["f-video-gioithieu"]
+    },
+    {
+      "id": "q36",
+      "category": "path",
+      "query": "thư mục CRM KinhDoanh",
+      "relevantIds": ["f-csv-khachhang"]
+    },
+    {
+      "id": "q37",
+      "category": "path",
+      "query": "thư mục Wallpapers",
+      "relevantIds": ["f-hinh-nen-nui"]
+    },
+    {
+      "id": "q38",
+      "category": "type-text",
+      "query": "bảng tính excel chi phí",
+      "relevantIds": ["f-baocao-excel"]
+    },
+    {
+      "id": "q39",
+      "category": "type-text",
+      "query": "trình chiếu powerpoint gọi vốn",
+      "relevantIds": ["f-slide-pitch"]
+    },
+    {
+      "id": "q40",
+      "category": "date-text",
+      "query": "hướng dẫn máy in năm 2025",
+      "relevantIds": ["f-pdf-huongdan"]
+    }
+  ]
+}
