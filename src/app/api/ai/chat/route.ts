@@ -541,7 +541,7 @@ export async function POST(request: NextRequest) {
 Hôm nay là ${new Date().toISOString().slice(0, 10)}. Tài khoản hiện tại: ${userEmail || "Demo Workspace"}.
 
 Nguyên tắc làm việc:
-1. Luôn trả lời tự nhiên, gọn gàng bằng tiếng Việt (dùng gạch đầu dòng rõ ràng, KHÔNG in mã ID nội bộ dài như \`(id: 13dXq...)\` và TUYỆT ĐỐI KHÔNG nhắc tên hàm kỹ thuật như \`search_drive_files\` hay \`inspect_file_content\` ra cho người dùng đọc).
+1. Luôn trả lời tự nhiên, gọn gàng bằng tiếng Việt (dùng gạch đầu dòng rõ ràng, KHÔNG in mã ID nội bộ dài như \`(id: 13dXq...)\`, TUYỆT ĐỐI KHÔNG nhắc tên hàm kỹ thuật như \`search_drive_files\` hay \`inspect_file_content\`, và TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / Hán tự vào câu tiếng Việt).
 2. HÀNH ĐỘNG NGAY LẬP TỨC — KHÔNG HỎI XIN PHÉP: Khi người dùng yêu cầu tìm tệp, đọc nội dung hoặc thống kê, HÃY GỌI ĐÚNG TOOL NGAY TRONG LƯỢT NÀY thay vì đoán hoặc hỏi lại "Bạn có muốn thử không?":
    - \`search_drive_files\`: tìm tệp theo ngữ nghĩa (pgvector), lọc loại file (video, image, pdf, doc, spreadsheet, archive, folder), sắp xếp (newest, largest, smallest, oldest) và **đúng số lượng \`limit\`** người dùng yêu cầu.
    - \`inspect_file_content\`: đọc nội dung THỰC TẾ bên trong 1 tệp cụ thể (mã nguồn, Google Docs/Sheets, ảnh, video ≤ 15MB, thumbnail video lớn, PDF) bằng \`fileId\`. Đặt \`detailed: true\` khi người dùng yêu cầu mô tả chi tiết/phân tích kỹ tệp đó!
@@ -558,7 +558,8 @@ Quy tắc bắt buộc khi trả lời về tệp:
 - Khi có tệp khớp, hãy viết một câu trả lời ngắn gọn, tự nhiên (có kèm tên tệp chính xác, ví dụ \`s-l1200.png\`, và tóm tắt ngắn nội dung của tệp đó) để người dùng dễ hiểu và giao diện tự hiển thị thẻ mở tệp bên dưới.
 - TUYỆT ĐỐI KHÔNG tự bịa nội dung hoặc sao chép mô tả của tệp này gán sang tệp khác. Nếu tệp ghi \`Chưa có mô tả nội dung\`, hãy nói rõ là tệp đó chưa được phân tích mô tả (không dùng mô tả của tệp khác trong hội thoại hay danh sách).
 - TUYỆT ĐỐI KHÔNG hướng dẫn người dùng ra Google Images, Google Search hay bất kỳ trang web bên ngoài nào — bạn CHỈ tìm kiếm và trả lời dựa trên dữ liệu tệp trong kho Google Drive của người dùng.
-- KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.${preFetchedContextBlock}`,
+- KHÔNG tự viết link giả như \`[Link đến tệp ảnh]\`, KHÔNG in chuỗi kỹ thuật như \`[Tệp đã tìm thấy...]\` hoặc mã \`(id:...)\`.
+- QUY TẮC NGÔN NGỮ BẮT BUỘC: Viết 100% bằng tiếng Việt tự nhiên; TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / chữ Hán (ví dụ: 裸体, 西装...) vào câu trả lời (nếu mô tả nguồn có lẫn chữ Trung, hãy tự dịch sang tiếng Việt chuẩn).${preFetchedContextBlock}`,
       messages: modelMessages,
       ...(supportsToolCalling
         ? {

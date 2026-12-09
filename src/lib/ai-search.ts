@@ -1038,7 +1038,7 @@ export function buildMediaCaptionPrompt(
 ): string {
   const isDetailed = Boolean(options?.detailed);
   const bilingualKeywordRule =
-    "(5) Cuối cùng thêm dòng `Từ khóa (VN/EN): ...` gồm 6-10 từ khóa tìm kiếm quan trọng bằng cả tiếng Việt và tiếng Anh.";
+    "(5) Cuối cùng thêm dòng `Từ khóa (VN/EN): ...` gồm 6-10 từ khóa tìm kiếm quan trọng bằng cả tiếng Việt và tiếng Anh. QUY TẮC NGÔN NGỮ: Viết phần mô tả 100% bằng tiếng Việt tự nhiên, TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc / Hán tự vào mô tả (trừ khi chép đúng chữ xuất hiện trong ảnh).";
 
   const kindPrompt = isDetailed
     ? media.kind === "video"
