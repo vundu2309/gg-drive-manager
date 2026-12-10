@@ -528,6 +528,64 @@ export const supabaseStore = {
     return upserted;
   },
 
+  async matchDriveFilesByVectorWithStatus(
+    email: string,
+    embedModel: string,
+    queryEmbedding: number[],
+    includeTrash = false,
+    matchCount = 120,
+    filters?: {
+      mimePrefix?: string | null;
+      modifiedFrom?: string | null;
+      modifiedTo?: string | null;
+    }
+  ): Promise<{
+    results: Array<{
+      fileId: string;
+      similarity: number;
+      contentExcerpt: string | null;
+    }>;
+    degraded: boolean;
+    error?: string;
+  }> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || queryEmbedding.length !== 1024) {
+      return { results: [], degraded: false };
+    }
+
+    const { data, error } = await db.rpc("match_drive_files", {
+      p_user_email: normalizeEmail(email),
+      p_embed_model: embedModel,
+      p_query_embedding: `[${queryEmbedding.join(",")}]`,
+      p_include_trash: includeTrash,
+      p_match_count: matchCount,
+      p_mime_prefix: filters?.mimePrefix ?? null,
+      p_modified_from: filters?.modifiedFrom ?? null,
+      p_modified_to: filters?.modifiedTo ?? null,
+    });
+
+    if (error || !Array.isArray(data)) {
+      const errMsg = error?.message || "Invalid response from match_drive_files RPC";
+      console.error("Supabase match_drive_files RPC error:", error || errMsg);
+      return { results: [], degraded: true, error: errMsg };
+    }
+
+    return {
+      degraded: false,
+      results: data.map(
+        (row: {
+          file_id: string;
+          similarity: number;
+          content_excerpt?: string | null;
+        }) => ({
+          fileId: String(row.file_id),
+          similarity: Math.max(0, Number(row.similarity) || 0),
+          contentExcerpt: row.content_excerpt ? String(row.content_excerpt) : null,
+        })
+      ),
+    };
+  },
+
   async matchDriveFilesByVector(
     email: string,
     embedModel: string,
@@ -542,13 +600,46 @@ export const supabaseStore = {
   ): Promise<
     Array<{ fileId: string; similarity: number; contentExcerpt: string | null }>
   > {
-    const db = getSupabaseAdmin();
-    if (!db || !email || queryEmbedding.length !== 1024) return [];
+    const { results } = await this.matchDriveFilesByVectorWithStatus(
+      email,
+      embedModel,
+      queryEmbedding,
+      includeTrash,
+      matchCount,
+      filters
+    );
+    return results;
+  },
 
-    const { data, error } = await db.rpc("match_drive_files", {
+  async matchDriveFilesLexicalWithStatus(
+    email: string,
+    embedModel: string,
+    query: string,
+    includeTrash = false,
+    matchCount = 40,
+    filters?: {
+      mimePrefix?: string | null;
+      modifiedFrom?: string | null;
+      modifiedTo?: string | null;
+    }
+  ): Promise<{
+    results: Array<{
+      fileId: string;
+      score: number;
+      contentExcerpt: string | null;
+    }>;
+    degraded: boolean;
+    error?: string;
+  }> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !query.trim()) {
+      return { results: [], degraded: false };
+    }
+
+    const { data, error } = await db.rpc("match_drive_files_lexical", {
       p_user_email: normalizeEmail(email),
       p_embed_model: embedModel,
-      p_query_embedding: `[${queryEmbedding.join(",")}]`,
+      p_query: query.trim(),
       p_include_trash: includeTrash,
       p_match_count: matchCount,
       p_mime_prefix: filters?.mimePrefix ?? null,
@@ -557,21 +648,26 @@ export const supabaseStore = {
     });
 
     if (error || !Array.isArray(data)) {
-      if (error) console.error("Supabase match_drive_files RPC error:", error);
-      return [];
+      const errMsg =
+        error?.message || "Invalid response from match_drive_files_lexical RPC";
+      console.error("Supabase match_drive_files_lexical RPC error:", error || errMsg);
+      return { results: [], degraded: true, error: errMsg };
     }
 
-    return data.map(
-      (row: {
-        file_id: string;
-        similarity: number;
-        content_excerpt?: string | null;
-      }) => ({
-        fileId: String(row.file_id),
-        similarity: Math.max(0, Number(row.similarity) || 0),
-        contentExcerpt: row.content_excerpt ? String(row.content_excerpt) : null,
-      })
-    );
+    return {
+      degraded: false,
+      results: data.map(
+        (row: {
+          file_id: string;
+          score: number;
+          content_excerpt?: string | null;
+        }) => ({
+          fileId: String(row.file_id),
+          score: Math.max(0, Number(row.score) || 0),
+          contentExcerpt: row.content_excerpt ? String(row.content_excerpt) : null,
+        })
+      ),
+    };
   },
 
   async matchDriveFilesLexical(
@@ -588,36 +684,15 @@ export const supabaseStore = {
   ): Promise<
     Array<{ fileId: string; score: number; contentExcerpt: string | null }>
   > {
-    const db = getSupabaseAdmin();
-    if (!db || !email || !query.trim()) return [];
-
-    const { data, error } = await db.rpc("match_drive_files_lexical", {
-      p_user_email: normalizeEmail(email),
-      p_embed_model: embedModel,
-      p_query: query.trim(),
-      p_include_trash: includeTrash,
-      p_match_count: matchCount,
-      p_mime_prefix: filters?.mimePrefix ?? null,
-      p_modified_from: filters?.modifiedFrom ?? null,
-      p_modified_to: filters?.modifiedTo ?? null,
-    });
-
-    if (error || !Array.isArray(data)) {
-      if (error) console.error("Supabase match_drive_files_lexical RPC error:", error);
-      return [];
-    }
-
-    return data.map(
-      (row: {
-        file_id: string;
-        score: number;
-        content_excerpt?: string | null;
-      }) => ({
-        fileId: String(row.file_id),
-        score: Math.max(0, Number(row.score) || 0),
-        contentExcerpt: row.content_excerpt ? String(row.content_excerpt) : null,
-      })
+    const { results } = await this.matchDriveFilesLexicalWithStatus(
+      email,
+      embedModel,
+      query,
+      includeTrash,
+      matchCount,
+      filters
     );
+    return results;
   },
 
   async updateContentExcerpt(

@@ -616,10 +616,12 @@ async function rankByVectorSimilarity(
   ranked: Array<{ file: DriveItem; similarity: number }>;
   usedEmbeddings: boolean;
   usedPgVector: boolean;
+  degraded: boolean;
   cachedExcerpts: Map<string, string>;
 }> {
   const embedModelKey = getEmbedModelKey(cfg);
   const cachedExcerpts = new Map<string, string>();
+  let degraded = false;
 
   // Fast persistent path: Supabase pgvector (HNSW 1024-dim) + Incremental Sync
   if (options.userEmail && supabaseStore.isConfigured()) {
@@ -696,7 +698,7 @@ async function rankByVectorSimilarity(
       queryVecs[0].length === EMBED_DIMENSIONS
     ) {
       const queryVector = queryVecs[0];
-      const pgMatches = await supabaseStore.matchDriveFilesByVector(
+      const pgVectorRes = await supabaseStore.matchDriveFilesByVectorWithStatus(
         options.userEmail,
         embedModelKey,
         queryVector,
@@ -708,6 +710,18 @@ async function rankByVectorSimilarity(
           modifiedTo: options.modifiedTo ?? null,
         }
       );
+      if (pgVectorRes.degraded) {
+        degraded = true;
+        console.warn(
+          JSON.stringify({
+            event: "ai_search_degraded",
+            stage: "match_drive_files",
+            embedModel: embedModelKey,
+            error: pgVectorRes.error || "pgvector RPC failed",
+          })
+        );
+      }
+      const pgMatches = pgVectorRes.results;
 
       if (pgMatches.length > 0) {
         const simMap = new Map<string, number>();
@@ -731,6 +745,7 @@ async function rankByVectorSimilarity(
           ranked: scored,
           usedEmbeddings: true,
           usedPgVector: true,
+          degraded,
           cachedExcerpts,
         };
       }
@@ -780,6 +795,7 @@ async function rankByVectorSimilarity(
       ranked: files.map((file) => ({ file, similarity: 0 })),
       usedEmbeddings: false,
       usedPgVector: false,
+      degraded,
       cachedExcerpts,
     };
   }
@@ -808,6 +824,7 @@ async function rankByVectorSimilarity(
     ranked: scored,
     usedEmbeddings: true,
     usedPgVector: false,
+    degraded,
     cachedExcerpts,
   };
 }
@@ -1562,6 +1579,7 @@ export async function searchDriveForAgent(params: {
   totalScanned: number;
   usedEmbeddings: boolean;
   usedPgVector: boolean;
+  degraded?: boolean;
   items: Array<DriveItem & { similarity?: number; cachedExcerpt?: string }>;
 }> {
   const {
@@ -1594,7 +1612,7 @@ export async function searchDriveForAgent(params: {
       : query;
 
   const mimePrefix = fileTypeToMimePrefix(fileType);
-  const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
+  const { ranked, usedEmbeddings, usedPgVector, degraded: vecDegraded, cachedExcerpts } =
     await rankByVectorSimilarity(embeddingQuery, files, cfg, {
       userEmail,
       includeTrash,
@@ -1602,6 +1620,7 @@ export async function searchDriveForAgent(params: {
       modifiedFrom: modifiedFrom ?? null,
       modifiedTo: modifiedTo ?? null,
     });
+  let degraded = vecDegraded;
 
   let filtered = ranked;
   if (fileType && fileType !== "all") {
@@ -1674,7 +1693,7 @@ export async function searchDriveForAgent(params: {
     // Prefer Postgres pg_trgm + tsvector RPC when Supabase is configured; fall back to in-memory computeLexicalScore
     if (userEmail && supabaseStore.isConfigured() && lexicalQuery.trim()) {
       const embedModelKey = getEmbedModelKey(cfg);
-      const pgLex = await supabaseStore.matchDriveFilesLexical(
+      const pgLexRes = await supabaseStore.matchDriveFilesLexicalWithStatus(
         userEmail,
         embedModelKey,
         lexicalQuery,
@@ -1686,7 +1705,18 @@ export async function searchDriveForAgent(params: {
           modifiedTo: modifiedTo ?? null,
         }
       );
-      for (const row of pgLex) {
+      if (pgLexRes.degraded) {
+        degraded = true;
+        console.warn(
+          JSON.stringify({
+            event: "ai_search_degraded",
+            stage: "match_drive_files_lexical",
+            embedModel: embedModelKey,
+            error: pgLexRes.error || "lexical RPC failed",
+          })
+        );
+      }
+      for (const row of pgLexRes.results) {
         if (byId.has(row.fileId)) {
           lexicalList.push(row.fileId);
           if (
@@ -1835,6 +1865,7 @@ export async function searchDriveForAgent(params: {
     totalScanned: files.length,
     usedEmbeddings,
     usedPgVector,
+    ...(degraded ? { degraded: true } : {}),
     items: top,
   };
 }
@@ -2811,7 +2842,7 @@ export async function runRealAiSearch(
   );
 
   // Stage 1: Real Vector Embeddings + Cosine Similarity (Supabase pgvector HNSW when available)
-  const { ranked, usedEmbeddings, usedPgVector, cachedExcerpts } =
+  const { ranked, usedEmbeddings, usedPgVector, degraded, cachedExcerpts } =
     await rankByVectorSimilarity(effectiveSearchQuery, files, cfg, {
       userEmail: options.userEmail,
       includeTrash,
@@ -3018,6 +3049,7 @@ export async function runRealAiSearch(
     model: activeModel,
     usedEmbeddings,
     usedPgVector,
+    ...(degraded ? { degraded: true } : {}),
     totalScanned: files.length,
     items,
   };

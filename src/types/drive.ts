@@ -97,6 +97,7 @@ export interface AiSearchResponse {
   model: string;
   usedEmbeddings: boolean;
   usedPgVector?: boolean;
+  degraded?: boolean;
   totalScanned: number;
   items: AiSearchMatch[];
 }
