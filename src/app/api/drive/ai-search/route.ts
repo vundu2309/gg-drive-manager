@@ -1,8 +1,10 @@
+// Access policy: requires an authenticated, active workspace user (admin or approved member).
+// Unauthenticated requests receive 401; disabled accounts receive 403.
 import { NextRequest, NextResponse } from "next/server";
 import {
   getMasterDriveOwnerEmail,
-  getSessionUser,
   getUserHistoryKey,
+  requireUser,
 } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
@@ -14,6 +16,12 @@ import {
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+    const user = auth.user;
+
     const body = (await request.json()) as {
       query?: string;
       history?: AiConversationTurnInput[];
@@ -28,10 +36,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const user = await getSessionUser();
     const ownerEmail = await getMasterDriveOwnerEmail();
-    const userEmail = ownerEmail || user?.email;
-    const historyKey = user ? getUserHistoryKey(user) : undefined;
+    const userEmail = ownerEmail || user.email;
+    const historyKey = getUserHistoryKey(user);
 
     const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(query);
     const files = await driveService.getSearchableFiles(includeTrash);

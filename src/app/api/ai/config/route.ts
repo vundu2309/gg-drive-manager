@@ -1,10 +1,16 @@
+// Access policy: GET requires an authenticated, active workspace user (401/403);
+// POST requires an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
 import { connection, NextRequest, NextResponse } from "next/server";
 import { getPublicAiConfig, saveAiConfigCookie } from "@/lib/ai-config";
-import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
+import { getMasterDriveOwnerEmail, requireUser } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function GET() {
   await connection();
+  const auth = await requireUser();
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
   const ownerEmail = await getMasterDriveOwnerEmail();
   const config = await getPublicAiConfig(ownerEmail || undefined);
   return NextResponse.json(config);
@@ -12,13 +18,17 @@ export async function GET() {
 
 export async function POST(request: NextRequest) {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+    if (auth.user.role !== "admin") {
       return NextResponse.json(
         { error: "Chỉ quản trị viên mới có quyền thay đổi Cài đặt AI." },
         { status: 403 }
       );
     }
+    const admin = auth.user;
 
     const ownerEmail = (await getMasterDriveOwnerEmail()) || admin.email;
     const userEmail = ownerEmail;

@@ -1,5 +1,6 @@
+// Access policy: requires an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
 import { NextRequest, NextResponse } from "next/server";
-import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
+import { getMasterDriveOwnerEmail, requireUser } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -9,8 +10,11 @@ import {
 
 export async function POST(request: NextRequest) {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+    if (auth.user.role !== "admin") {
       return NextResponse.json(
         { error: "Chỉ quản trị viên mới có quyền đồng bộ AI Vector Index." },
         { status: 403 }

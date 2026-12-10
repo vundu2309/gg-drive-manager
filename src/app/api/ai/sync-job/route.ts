@@ -1,9 +1,10 @@
+// Access policy: GET requires an authenticated, active workspace user (401/403);
+// POST and DELETE require an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
 import { NextResponse } from "next/server";
 import { start } from "workflow/api";
 import {
   getMasterDriveOwnerEmail,
-  getSessionUser,
-  requireAdmin,
+  requireUser,
 } from "@/lib/auth";
 import { supabaseStore } from "@/lib/supabase-store";
 import { aiSyncWorkflow } from "@/workflows/ai-sync";
@@ -12,9 +13,9 @@ const STALE_JOB_MS = 10 * 60 * 1000;
 
 export async function GET() {
   try {
-    const user = await getSessionUser();
-    if (!user) {
-      return NextResponse.json({ error: "Vui lòng đăng nhập." }, { status: 401 });
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
 
     if (!supabaseStore.isConfigured()) {
@@ -58,8 +59,11 @@ export async function GET() {
 
 export async function POST() {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+    if (auth.user.role !== "admin") {
       return NextResponse.json(
         { error: "Chỉ quản trị viên mới có quyền chạy Đồng bộ AI." },
         { status: 403 }
@@ -123,8 +127,11 @@ export async function POST() {
 
 export async function DELETE() {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+    if (auth.user.role !== "admin") {
       return NextResponse.json(
         { error: "Chỉ quản trị viên mới có quyền dừng Đồng bộ AI." },
         { status: 403 }

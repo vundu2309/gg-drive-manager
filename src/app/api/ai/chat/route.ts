@@ -1,3 +1,6 @@
+// Access policy: requires an authenticated, active workspace user (admin or approved member)
+// to search/chat over the shared Master Drive; write actions (update_file_description, analyze_media_batch)
+// remain restricted to admins. Unauthenticated -> 401, disabled -> 403.
 import { NextRequest, NextResponse } from "next/server";
 import {
   convertToModelMessages,
@@ -14,8 +17,8 @@ import { z } from "zod";
 import { getResolvedAiConfig } from "@/lib/ai-config";
 import {
   getMasterDriveOwnerEmail,
-  getSessionUser,
   getUserHistoryKey,
+  requireUser,
 } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
@@ -191,6 +194,12 @@ function extractReplyTargets(
 
 export async function POST(request: NextRequest) {
   try {
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+    const sessionUser = auth.user;
+
     const body = (await request.json()) as {
       messages?: UIMessage[];
       replyContext?: ChatReplyTarget[];
@@ -212,11 +221,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const sessionUser = await getSessionUser();
-    const isAdmin = sessionUser?.role === "admin";
+    const isAdmin = sessionUser.role === "admin";
     const ownerEmail = await getMasterDriveOwnerEmail();
-    const userEmail = ownerEmail || sessionUser?.email;
-    const historyKey = sessionUser ? getUserHistoryKey(sessionUser) : undefined;
+    const userEmail = ownerEmail || sessionUser.email;
+    const historyKey = getUserHistoryKey(sessionUser);
     const cfg = await getResolvedAiConfig(userEmail);
 
     const isConfigured =

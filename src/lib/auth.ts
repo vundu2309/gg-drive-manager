@@ -92,30 +92,50 @@ export async function clearGoogleSession() {
   cookieStore.delete(SESSION_COOKIE_NAME);
 }
 
-export async function getSessionUser(): Promise<UserProfile | null> {
+export type RequireUserResult =
+  | { ok: true; user: UserProfile }
+  | { ok: false; status: 401 | 403; error: string };
+
+async function resolveSessionWithReason(): Promise<RequireUserResult> {
   const cookieStore = await cookies();
   const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  if (!raw) return null;
+  if (!raw) {
+    return { ok: false, status: 401, error: "Vui lòng đăng nhập." };
+  }
 
   try {
     const { payload } = await jwtVerify(raw, getSecretKey());
     const userObj = payload.user as Partial<UserProfile> | undefined;
-    if (!userObj || typeof userObj !== "object") return null;
+    if (!userObj || typeof userObj !== "object") {
+      return { ok: false, status: 401, error: "Vui lòng đăng nhập." };
+    }
 
     // 1. New multi-user session with userId
     if (typeof payload.userId === "string" && payload.userId) {
       if (supabaseStore.isConfigured()) {
         const dbUser = await supabaseStore.getUserById(payload.userId);
-        if (!dbUser || !dbUser.isActive) return null;
-        return appUserToProfile(dbUser);
+        if (!dbUser) {
+          return { ok: false, status: 401, error: "Vui lòng đăng nhập." };
+        }
+        if (!dbUser.isActive) {
+          return {
+            ok: false,
+            status: 403,
+            error: "Tài khoản của bạn đã bị khóa.",
+          };
+        }
+        return { ok: true, user: appUserToProfile(dbUser) };
       }
       return {
-        id: payload.userId,
-        username: userObj.username,
-        name: userObj.name || "User",
-        email: userObj.email || "",
-        picture: userObj.picture,
-        role: payload.role === "admin" ? "admin" : "member",
+        ok: true,
+        user: {
+          id: payload.userId,
+          username: userObj.username,
+          name: userObj.name || "User",
+          email: userObj.email || "",
+          picture: userObj.picture,
+          role: payload.role === "admin" ? "admin" : "member",
+        },
       };
     }
 
@@ -124,8 +144,14 @@ export async function getSessionUser(): Promise<UserProfile | null> {
       if (supabaseStore.isConfigured()) {
         const dbUser = await supabaseStore.getUserByUsernameOrEmail(userObj.email);
         if (dbUser) {
-          if (!dbUser.isActive) return null;
-          return appUserToProfile(dbUser);
+          if (!dbUser.isActive) {
+            return {
+              ok: false,
+              status: 403,
+              error: "Tài khoản của bạn đã bị khóa.",
+            };
+          }
+          return { ok: true, user: appUserToProfile(dbUser) };
         }
       }
       const ws = supabaseStore.isConfigured()
@@ -135,17 +161,33 @@ export async function getSessionUser(): Promise<UserProfile | null> {
         Boolean(ws?.ownerEmail) &&
         ws!.ownerEmail.toLowerCase() === userObj.email.toLowerCase();
       return {
-        name: userObj.name || "Google User",
-        email: userObj.email,
-        picture: userObj.picture,
-        role: isOwner ? "admin" : "member",
+        ok: true,
+        user: {
+          name: userObj.name || "Google User",
+          email: userObj.email,
+          picture: userObj.picture,
+          role: isOwner ? "admin" : "member",
+        },
       };
     }
 
-    return null;
+    return { ok: false, status: 401, error: "Vui lòng đăng nhập." };
   } catch {
-    return null;
+    return { ok: false, status: 401, error: "Vui lòng đăng nhập." };
   }
+}
+
+export async function getSessionUser(): Promise<UserProfile | null> {
+  const res = await resolveSessionWithReason();
+  return res.ok ? res.user : null;
+}
+
+/**
+ * Shared route guard for authenticated workspace users (admin or active member).
+ * Returns 401 when unauthenticated and 403 when the account is disabled.
+ */
+export async function requireUser(): Promise<RequireUserResult> {
+  return resolveSessionWithReason();
 }
 
 export async function requireAdmin(): Promise<UserProfile | null> {

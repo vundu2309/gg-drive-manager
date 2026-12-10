@@ -1,6 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const adminUser = {
+  id: "admin-1",
+  name: "Admin",
+  email: "admin@driveflow.app",
+  role: "admin" as const,
+};
+
+const requireUserMock = vi.fn().mockResolvedValue({
+  ok: true,
+  user: adminUser,
+});
+
 // Mock auth so route handlers run cleanly in Demo Mode without Next.js cookies() context
 vi.mock("@/lib/auth", () => ({
   getAuthenticatedOAuthClient: vi.fn().mockResolvedValue(null),
@@ -12,6 +24,7 @@ vi.mock("@/lib/auth", () => ({
     email: "admin@driveflow.app",
     role: "admin",
   }),
+  requireUser: (...args: unknown[]) => requireUserMock(...args),
   requireAdmin: vi.fn().mockResolvedValue({
     id: "admin-1",
     name: "Admin",
@@ -22,26 +35,41 @@ vi.mock("@/lib/auth", () => ({
   getUserHistoryKey: vi.fn().mockReturnValue("admin@driveflow.app"),
 }));
 
+const getResolvedAiConfigMock = vi.fn().mockResolvedValue({
+  provider: "none",
+  geminiApiKey: "",
+  geminiModel: "gemini-3.5-flash-lite",
+  openAiApiKey: "",
+  openAiModel: "gpt-4o-mini",
+  ollamaBaseUrl: "http://localhost:11434",
+  ollamaModel: "qwen2.5:7b",
+  ollamaEmbedModel: "nomic-embed-text",
+});
+
 vi.mock("@/lib/ai-config", () => ({
-  getResolvedAiConfig: vi.fn().mockResolvedValue({
-    provider: "none",
-    geminiApiKey: "",
-    geminiModel: "gemini-3.5-flash-lite",
-    openAiApiKey: "",
-    openAiModel: "gpt-4o-mini",
-    ollamaBaseUrl: "http://localhost:11434",
-    ollamaModel: "qwen2.5:7b",
-    ollamaEmbedModel: "nomic-embed-text",
-  }),
+  getResolvedAiConfig: (...args: unknown[]) => getResolvedAiConfigMock(...args),
 }));
 
 import { GET as listFiles, POST as createOrUpload } from "@/app/api/drive/files/route";
 import { PATCH as updateFile, DELETE as deleteFile } from "@/app/api/drive/files/[id]/route";
 import { POST as aiSearch } from "@/app/api/drive/ai-search/route";
+import { POST as aiChat } from "@/app/api/ai/chat/route";
+import { POST as syncIndex } from "@/app/api/ai/sync-index/route";
 
 describe("Drive API routes", () => {
   beforeEach(() => {
     globalThis.__demoDriveItems = undefined;
+    requireUserMock.mockResolvedValue({ ok: true, user: adminUser });
+    getResolvedAiConfigMock.mockResolvedValue({
+      provider: "none",
+      geminiApiKey: "",
+      geminiModel: "gemini-3.5-flash-lite",
+      openAiApiKey: "",
+      openAiModel: "gpt-4o-mini",
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
   });
 
   it("GET /api/drive/files returns demo items, breadcrumbs, and quota", async () => {
@@ -124,5 +152,120 @@ describe("Drive API routes", () => {
     expect(res.status).toBe(400);
     const data = await res.json();
     expect(data.code).toBe("AI_NOT_CONFIGURED");
+  });
+
+  it("enforces authentication (401) and RBAC (403) on AI routes and allows valid authenticated users (200)", async () => {
+    // 1. Unauthenticated -> 401 on ai-search, chat, sync-index
+    requireUserMock.mockResolvedValue({
+      ok: false,
+      status: 401,
+      error: "Vui lòng đăng nhập.",
+    });
+
+    const unauthSearch = await aiSearch(
+      new NextRequest("http://localhost:3005/api/drive/ai-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: "tìm file pdf" }),
+      })
+    );
+    expect(unauthSearch.status).toBe(401);
+    expect(await unauthSearch.json()).toEqual({ error: "Vui lòng đăng nhập." });
+
+    const unauthChat = await aiChat(
+      new NextRequest("http://localhost:3005/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ id: "1", role: "user", parts: [{ type: "text", text: "hi" }] }],
+        }),
+      })
+    );
+    expect(unauthChat.status).toBe(401);
+    expect(await unauthChat.json()).toEqual({ error: "Vui lòng đăng nhập." });
+
+    const unauthSync = await syncIndex(
+      new NextRequest("http://localhost:3005/api/ai/sync-index", {
+        method: "POST",
+      })
+    );
+    expect(unauthSync.status).toBe(401);
+
+    // 2. Active non-admin member -> 403 on admin-only sync-index, 200 on ai-search when AI configured
+    requireUserMock.mockResolvedValue({
+      ok: true,
+      user: {
+        id: "member-1",
+        name: "Member",
+        email: "member@driveflow.app",
+        role: "member",
+      },
+    });
+
+    const memberSync = await syncIndex(
+      new NextRequest("http://localhost:3005/api/ai/sync-index", {
+        method: "POST",
+      })
+    );
+    expect(memberSync.status).toBe(403);
+
+    getResolvedAiConfigMock.mockResolvedValue({
+      provider: "gemini",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-2.0-flash",
+      openAiApiKey: "",
+      openAiBaseUrl: "https://api.openai.com/v1",
+      openAiModel: "gpt-4o-mini",
+      voyageApiKey: "",
+      voyageEmbedModel: "voyage-multimodal-3.5",
+      voyageRerankModel: "rerank-3",
+      useVoyageRerank: false,
+      ollamaBaseUrl: "http://localhost:11434",
+      ollamaModel: "qwen2.5:7b",
+      ollamaEmbedModel: "nomic-embed-text",
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("batchEmbedContents")) {
+        return new Response("embed unavailable", { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      answer: "Đã tìm thấy tài liệu phù hợp.",
+                      interpretedIntent: "Tìm tệp PDF",
+                      explanation: "Khớp từ khóa.",
+                      matches: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    });
+
+    try {
+      const okSearch = await aiSearch(
+        new NextRequest("http://localhost:3005/api/drive/ai-search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: "tìm file pdf" }),
+        })
+      );
+      expect(okSearch.status).toBe(200);
+      const okData = await okSearch.json();
+      expect(okData.answer).toContain("Đã tìm thấy");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
