@@ -182,11 +182,14 @@ export async function getResolvedAiConfig(
     process.env.VOYAGE_EMBED_MODEL ||
     "voyage-multimodal-3.5"
   ).trim();
-  const voyageRerankModel = (
+  const rawVoyageRerankModel = (
     stored?.voyageRerankModel ||
     process.env.VOYAGE_RERANK_MODEL ||
-    "rerank-3-lite"
+    "rerank-3"
   ).trim();
+  const voyageRerankModel = /^rerank-2\.5/i.test(rawVoyageRerankModel)
+    ? "rerank-3"
+    : rawVoyageRerankModel || "rerank-3";
   const useVoyageRerank =
     stored?.useVoyageRerank !== undefined ? Boolean(stored.useVoyageRerank) : true;
   const ollamaBaseUrl = (

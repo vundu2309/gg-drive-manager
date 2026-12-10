@@ -1708,7 +1708,10 @@ export async function searchDriveForAgent(params: {
             Authorization: `Bearer ${cfg.voyageApiKey}`,
           },
           body: JSON.stringify({
-            model: cfg.voyageRerankModel || "rerank-3-lite",
+            model:
+              !cfg.voyageRerankModel || /^rerank-2\.5/i.test(cfg.voyageRerankModel)
+                ? "rerank-3"
+                : cfg.voyageRerankModel,
             query: query.trim(),
             documents,
             top_k: Math.min(Math.max(1, Math.min(limit, 50)), documents.length),
