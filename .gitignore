@@ -34,6 +34,9 @@ yarn-error.log*
 .env*
 !.env.example
 
+# live search eval ground-truth queries (contains real Drive file IDs)
+scripts/eval-live.queries.json
+
 # vercel
 .vercel
 

@@ -1,0 +1,58 @@
+[
+  {
+    "query": "ảnh xe hơi màu đỏ đỗ ngoài phố",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_1"],
+    "category": "synonym"
+  },
+  {
+    "query": "hình ô tô thể thao đậu trên đường",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_1"],
+    "category": "synonym"
+  },
+  {
+    "query": "ảnh chụp hóa đơn tiền điện tháng trước",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_2"],
+    "category": "caption-only"
+  },
+  {
+    "query": "chú mèo trắng ngồi cạnh bàn phím",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_3"],
+    "category": "caption-only"
+  },
+  {
+    "query": "hop dong thue nha chung cu",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_4"],
+    "category": "unaccented"
+  },
+  {
+    "query": "bao cao tai chinh quy 1",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_5"],
+    "category": "unaccented"
+  },
+  {
+    "query": "5 video mới nhất",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_6"],
+    "category": "constraint",
+    "fileType": "video",
+    "sortBy": "newest",
+    "limit": 5
+  },
+  {
+    "query": "tài liệu pdf sửa trong tháng 12/2026",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_7"],
+    "category": "date-range",
+    "fileType": "pdf",
+    "modifiedFrom": "2026-12-01T00:00:00.000Z",
+    "modifiedTo": "2026-12-31T23:59:59.999Z"
+  },
+  {
+    "query": "cái giấy tờ hôm trước mới gửi cho kế toán",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_8"],
+    "category": "ambiguous"
+  },
+  {
+    "query": "tệp nén mã nguồn dự án web cũ",
+    "relevantFileIds": ["REPLACE_WITH_DRIVE_FILE_ID_9"],
+    "category": "ambiguous"
+  }
+]
