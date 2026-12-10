@@ -10,6 +10,8 @@ import {
   clearQueryAnalysisCache,
   estimateTokenCount,
   extractQueryConstraints,
+  loadMediaWithConcurrencyLimit,
+  MAX_INLINE_MEDIA_BYTES,
   mergeDetailedExcerpt,
   rrfFuse,
   runRealAiSearch,
@@ -952,5 +954,67 @@ describe("runRealAiSearch", () => {
       { question: "quét lại ảnh này từ đầu" }
     );
     expect(rescanned).toBe("Fresh full description of the image.");
+  });
+
+  it("loadMediaWithConcurrencyLimit runs loaders in parallel (max 3), preserves order, and enforces the 18 MB byte cap", async () => {
+    const mediaItems: DriveItem[] = Array.from({ length: 6 }, (_, idx) => ({
+      id: `img-${idx}`,
+      name: `photo-${idx}.jpg`,
+      mimeType: "image/jpeg",
+      isFolder: false,
+      size: 5 * 1024 * 1024,
+      modifiedTime: "2026-12-01T10:00:00.000Z",
+      createdTime: "2026-12-01T10:00:00.000Z",
+      parents: ["root"],
+      starred: false,
+      trashed: false,
+    }));
+
+    // ~5 MB raw payload => ~6.67M base64 chars; 3 files = 15 MB <= 18 MB, 4th file = 20 MB > 18 MB
+    const fiveMbBase64 = "A".repeat(Math.ceil((5 * 1024 * 1024 * 4) / 3));
+    const twoMbBase64 = "B".repeat(Math.ceil((2 * 1024 * 1024 * 4) / 3));
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    // Deliberately make earlier items slower than later items to verify stable output order
+    const delaysMs = [60, 50, 40, 30, 20, 10];
+
+    const start = Date.now();
+    const parts = await loadMediaWithConcurrencyLimit(
+      mediaItems,
+      async (item) => {
+        const idx = Number(item.id.split("-")[1]);
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, delaysMs[idx]));
+        inFlight--;
+
+        if (idx === 4) {
+          throw new Error("Simulated transient Drive download error");
+        }
+        return {
+          mimeType: "image/jpeg",
+          // items 0,1,2 = 5MB each (15MB total); item 3 = 5MB (skipped: would be 20MB > 18MB); item 5 = 2MB (fits: 17MB <= 18MB)
+          base64: idx === 5 ? twoMbBase64 : fiveMbBase64,
+          kind: "image" as const,
+        };
+      },
+      { concurrency: 3, maxTotalBytes: MAX_INLINE_MEDIA_BYTES }
+    );
+    const elapsedMs = Date.now() - start;
+
+    // Sequential sum of delays is 60+50+40+30+20+10 = 210ms; parallel with concurrency 3 finishes ~70-120ms
+    expect(maxInFlight).toBe(3);
+    expect(elapsedMs).toBeLessThan(190);
+
+    // Output order must match original candidate order (not completion order)
+    // Kept: img-0 (5MB), img-1 (5MB), img-2 (5MB), img-5 (2MB) => total 17MB <= 18MB
+    // Skipped: img-3 (5MB would push total to 20MB), img-4 (threw error)
+    expect(parts.map((p) => p.fileId)).toEqual(["img-0", "img-1", "img-2", "img-5"]);
+    const totalBytes = parts.reduce(
+      (sum, p) => sum + Math.floor((p.base64.length * 3) / 4),
+      0
+    );
+    expect(totalBytes).toBeLessThanOrEqual(MAX_INLINE_MEDIA_BYTES);
   });
 });

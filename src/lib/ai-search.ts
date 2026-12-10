@@ -2793,6 +2793,73 @@ async function callLlm(
   throw new AiNotConfiguredError("Chưa cấu hình AI provider.");
 }
 
+export const MAX_INLINE_MEDIA_BYTES = 18 * 1024 * 1024;
+export const MAX_MEDIA_LOAD_CONCURRENCY = 3;
+
+export async function loadMediaWithConcurrencyLimit(
+  candidates: DriveItem[],
+  loader: (file: DriveItem) => Promise<LoadedMediaForAi | null>,
+  options: { concurrency?: number; maxTotalBytes?: number } = {}
+): Promise<HydratedMediaPart[]> {
+  if (candidates.length === 0) return [];
+  const concurrency = Math.max(
+    1,
+    Math.min(options.concurrency ?? MAX_MEDIA_LOAD_CONCURRENCY, candidates.length)
+  );
+  const maxTotalBytes = options.maxTotalBytes ?? MAX_INLINE_MEDIA_BYTES;
+
+  const loadedByIndex: Array<LoadedMediaForAi | null> = new Array(
+    candidates.length
+  ).fill(null);
+
+  let nextIndex = 0;
+  async function worker() {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= candidates.length) break;
+      try {
+        loadedByIndex[idx] = await loader(candidates[idx]);
+      } catch {
+        loadedByIndex[idx] = null;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  let totalInlineBytes = 0;
+  const attachedMedia: HydratedMediaPart[] = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const f = candidates[i];
+    const loaded = loadedByIndex[i];
+    if (!loaded) continue;
+
+    const approxBytes = Math.floor((loaded.base64.length * 3) / 4);
+    if (totalInlineBytes + approxBytes > maxTotalBytes) continue;
+    totalInlineBytes += approxBytes;
+
+    const explicitKind = (loaded as LoadedMediaForAi).kind;
+    const inferredKind: HydratedMediaPart["kind"] =
+      explicitKind ??
+      (loaded.mimeType.startsWith("video/")
+        ? "video"
+        : loaded.mimeType === "application/pdf"
+          ? "pdf"
+          : "image");
+
+    attachedMedia.push({
+      fileId: f.id,
+      fileName: f.name,
+      mimeType: loaded.mimeType,
+      base64: loaded.base64,
+      kind: inferredKind,
+    });
+  }
+
+  return attachedMedia;
+}
+
 export async function runRealAiSearch(
   query: string,
   files: DriveItem[],
@@ -2945,34 +3012,15 @@ export async function runRealAiSearch(
       })
       .slice(0, 6);
 
-    // Track total inline bytes so Gemini request stays fast and under inline payload limits (~18MB)
-    let totalInlineBytes = 0;
-    const MAX_TOTAL_BYTES = 18 * 1024 * 1024;
-
-    for (const f of mediaCandidates) {
-      const loaded = await loader(f);
-      if (!loaded) continue;
-      const approxBytes = Math.floor((loaded.base64.length * 3) / 4);
-      if (totalInlineBytes + approxBytes > MAX_TOTAL_BYTES) continue;
-      totalInlineBytes += approxBytes;
-
-      const explicitKind = (loaded as LoadedMediaForAi).kind;
-      const inferredKind: HydratedMediaPart["kind"] =
-        explicitKind ??
-        (loaded.mimeType.startsWith("video/")
-          ? "video"
-          : loaded.mimeType === "application/pdf"
-            ? "pdf"
-            : "image");
-
-      attachedMedia.push({
-        fileId: f.id,
-        fileName: f.name,
-        mimeType: loaded.mimeType,
-        base64: loaded.base64,
-        kind: inferredKind,
-      });
-    }
+    const loadedMedia = await loadMediaWithConcurrencyLimit(
+      mediaCandidates,
+      loader,
+      {
+        concurrency: MAX_MEDIA_LOAD_CONCURRENCY,
+        maxTotalBytes: MAX_INLINE_MEDIA_BYTES,
+      }
+    );
+    attachedMedia.push(...loadedMedia);
   }
 
   // Stage 2: Real LLM Reasoning + Multimodal RAG

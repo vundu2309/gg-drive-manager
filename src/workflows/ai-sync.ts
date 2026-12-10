@@ -6,6 +6,22 @@ import {
 } from "@/lib/ai-search";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
+import type { DriveItem } from "@/types/drive";
+
+/**
+ * Cap inline file snapshot passed across workflow steps to stay safely under
+ * Vercel Workflow step payload limits (~1 MB). Drives above this size fall back
+ * to per-step `driveService.getSearchableFiles` (which still uses `searchableFilesCache`).
+ */
+const MAX_WORKFLOW_INLINE_FILES = 2000;
+
+interface DriveSnapshotResult {
+  inline: boolean;
+  totalFiles: number;
+  files: DriveItem[];
+  mediaFiles: DriveItem[];
+  error?: string;
+}
 
 interface MetadataStepResult {
   cancelled: boolean;
@@ -27,8 +43,59 @@ interface MediaStepResult {
   error?: string;
 }
 
-async function stepSyncMetadataBatch(
+async function stepFetchSearchableFiles(
   userEmail: string
+): Promise<DriveSnapshotResult> {
+  "use step";
+  console.log(`[aiSyncWorkflow] stepFetchSearchableFiles start for ${userEmail}`);
+
+  const files = await driveService.getSearchableFiles(false, { userEmail });
+  if (files.length === 0) {
+    return {
+      inline: false,
+      totalFiles: 0,
+      files: [],
+      mediaFiles: [],
+      error:
+        "Không thể đọc danh sách Google Drive (phiên Google có thể đã hết hạn, hãy đăng nhập lại).",
+    };
+  }
+
+  if (files.length > MAX_WORKFLOW_INLINE_FILES) {
+    console.log(
+      `[aiSyncWorkflow] Drive has ${files.length} files (> ${MAX_WORKFLOW_INLINE_FILES}); steps will use searchableFilesCache fallback`
+    );
+    return {
+      inline: false,
+      totalFiles: files.length,
+      files: [],
+      mediaFiles: [],
+    };
+  }
+
+  const mediaFiles = files.filter((f) => {
+    if (f.isFolder || f.trashed) return false;
+    const m = f.mimeType.toLowerCase();
+    return (
+      (m.startsWith("image/") && m !== "image/svg+xml") || m.startsWith("video/")
+    );
+  });
+
+  console.log(
+    `[aiSyncWorkflow] stepFetchSearchableFiles cached ${files.length} files (${mediaFiles.length} media) in workflow state`
+  );
+
+  return {
+    inline: true,
+    totalFiles: files.length,
+    files,
+    mediaFiles,
+  };
+}
+
+async function stepSyncMetadataBatch(
+  userEmail: string,
+  preloadedFiles?: DriveItem[]
 ): Promise<MetadataStepResult> {
   "use step";
   console.log(`[aiSyncWorkflow] stepSyncMetadataBatch start for ${userEmail}`);
@@ -44,7 +111,10 @@ async function stepSyncMetadataBatch(
     };
   }
 
-  const files = await driveService.getSearchableFiles(false, { userEmail });
+  const files =
+    preloadedFiles && preloadedFiles.length > 0
+      ? preloadedFiles
+      : await driveService.getSearchableFiles(false, { userEmail });
   if (files.length === 0) {
     return {
       cancelled: false,
@@ -95,7 +165,8 @@ async function stepSyncMetadataBatch(
 
 async function stepAnalyzeMediaBatch(
   userEmail: string,
-  skipFileIds: string[]
+  skipFileIds: string[],
+  preloadedMediaFiles?: DriveItem[]
 ): Promise<MediaStepResult> {
   "use step";
   console.log(
@@ -124,8 +195,22 @@ async function stepAnalyzeMediaBatch(
     cfg.provider === "ollama" ||
     cfg.provider === "openai";
 
-  const files = await driveService.getSearchableFiles(false, { userEmail });
+  const files =
+    preloadedMediaFiles !== undefined
+      ? preloadedMediaFiles
+      : await driveService.getSearchableFiles(false, { userEmail });
   if (files.length === 0) {
+    if (preloadedMediaFiles !== undefined) {
+      return {
+        cancelled: false,
+        totalMedia: 0,
+        alreadyCaptioned: 0,
+        analyzedNow: 0,
+        remaining: 0,
+        processedIds: [],
+        rateLimited: false,
+      };
+    }
     return {
       cancelled: false,
       totalMedia: 0,
@@ -215,10 +300,20 @@ export async function aiSyncWorkflow(userEmail: string) {
   "use workflow";
   console.log(`[aiSyncWorkflow] Started durable sync for ${userEmail}`);
 
+  // Fetch Drive file list ONCE per workflow run (instead of re-listing in every batch step)
+  const snapshot = await stepFetchSearchableFiles(userEmail);
+  if (snapshot.error) {
+    await stepFinalizeSyncJob(userEmail, "failed", snapshot.error, snapshot.error);
+    return { status: "failed", error: snapshot.error };
+  }
+
+  const inlineFiles = snapshot.inline ? snapshot.files : undefined;
+  const inlineMediaFiles = snapshot.inline ? snapshot.mediaFiles : undefined;
+
   // Stage 1: Metadata vector indexing
   let metaRetries = 0;
   for (let round = 0; round < 120; round++) {
-    const res = await stepSyncMetadataBatch(userEmail);
+    const res = await stepSyncMetadataBatch(userEmail, inlineFiles);
     if (res.cancelled) {
       await stepFinalizeSyncJob(userEmail, "cancelled", "Đã dừng đồng bộ theo yêu cầu.");
       return { status: "cancelled" };
@@ -252,8 +347,21 @@ export async function aiSyncWorkflow(userEmail: string) {
   let lastTotalMedia = 0;
   let lastDoneMedia = 0;
 
+  if (inlineMediaFiles && inlineMediaFiles.length === 0) {
+    await stepFinalizeSyncJob(
+      userEmail,
+      "completed",
+      "Hoàn tất đồng bộ nền trên server: 0/0 ảnh/video đã sẵn sàng trong pgvector."
+    );
+    return { status: "completed", analyzed: 0, totalMedia: 0 };
+  }
+
   for (let round = 0; round < 2500; round++) {
-    const res = await stepAnalyzeMediaBatch(userEmail, skipFileIds);
+    const res = await stepAnalyzeMediaBatch(
+      userEmail,
+      skipFileIds,
+      inlineMediaFiles
+    );
     if (res.cancelled) {
       await stepFinalizeSyncJob(userEmail, "cancelled", "Đã dừng đồng bộ theo yêu cầu.");
       return { status: "cancelled" };
