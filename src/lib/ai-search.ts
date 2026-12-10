@@ -169,7 +169,7 @@ export interface AiConversationTurnInput {
 export interface LoadedMediaForAi {
   mimeType: string;
   base64: string;
-  kind?: "image" | "video" | "video-thumbnail" | "pdf";
+  kind?: "image" | "gif-storyboard" | "video" | "video-thumbnail" | "pdf";
 }
 
 export interface RunAiSearchOptions {
@@ -1044,14 +1044,18 @@ export function buildMediaCaptionPrompt(
   const kindPrompt = isDetailed
     ? media.kind === "video"
       ? `Inspect this video carefully (visuals, actions, and audio if present) and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, appearance, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, background objects, and visual style, (4) All visible text/logos or notable audio (if any), ${bilingualKeywordRule}`
-      : media.kind === "video-thumbnail"
-        ? `This is a thumbnail frame of a video. Write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, expressions, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style, (4) All visible text/logos (if any), ${bilingualKeywordRule}`
-        : `Inspect this image carefully and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, count, appearance, clothing, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/anime/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`
+      : media.kind === "gif-storyboard"
+        ? `This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF. Write a DETAILED, OBJECTIVE description in English of the full animation covering: (1) Main subjects/objects and the complete sequence of movements/actions across the 4 frames, (2) Dominant colors & lighting, (3) Setting, background objects, and style, (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`
+        : media.kind === "video-thumbnail"
+          ? `This is a thumbnail frame of a video. Write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, expressions, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style, (4) All visible text/logos (if any), ${bilingualKeywordRule}`
+          : `Inspect this image carefully and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, count, appearance, clothing, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/anime/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`
     : media.kind === "video"
       ? `Inspect this video carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, objects, and style (real/3D/animated), (4) Visible text/logos or notable audio (if any), ${bilingualKeywordRule}`
-      : media.kind === "video-thumbnail"
-        ? `This is a video thumbnail. Write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, count, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated), (4) All visible text/logos (if any), ${bilingualKeywordRule}`
-        : `Inspect this image carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, clothing, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`;
+      : media.kind === "gif-storyboard"
+        ? `This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF. Write a concise, objective 4-5 sentence description in English for search indexing covering: (1) Main subjects/objects and the sequence of movements/actions from start to finish, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (real/3D/animated/meme), (4) Visible text/captions/logos (if any), ${bilingualKeywordRule}`
+        : media.kind === "video-thumbnail"
+          ? `This is a video thumbnail. Write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, count, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated), (4) All visible text/logos (if any), ${bilingualKeywordRule}`
+          : `Inspect this image carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, clothing, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`;
 
   if (options?.question) {
     return isDetailed
@@ -2076,7 +2080,7 @@ interface HydratedMediaPart {
   fileName: string;
   mimeType: string;
   base64: string;
-  kind: "image" | "video" | "video-thumbnail" | "pdf";
+  kind: "image" | "gif-storyboard" | "video" | "video-thumbnail" | "pdf";
 }
 
 interface QueryConstraints {
@@ -2575,11 +2579,13 @@ function buildRagPrompt(
   const mediaKindLabel = (kind: HydratedMediaPart["kind"]) =>
     kind === "video"
       ? "Video đầy đủ (xem cả hình & tiếng)"
-      : kind === "video-thumbnail"
-        ? "Ảnh đại diện (thumbnail) của video lớn"
-        : kind === "pdf"
-          ? "Tài liệu PDF đầy đủ"
-          : "Hình ảnh";
+      : kind === "gif-storyboard"
+        ? "Lưới 4 khung hình đầu–giữa–cuối của ảnh động GIF"
+        : kind === "video-thumbnail"
+          ? "Ảnh đại diện (thumbnail) của video lớn"
+          : kind === "pdf"
+            ? "Tài liệu PDF đầy đủ"
+            : "Hình ảnh";
 
   const mediaSection =
     attachedMedia.length > 0

@@ -6,6 +6,7 @@ import {
   getStoredGoogleSession,
 } from "@/lib/auth";
 import { demoStore, FOLDER_MIME_TYPE } from "@/lib/demo-store";
+import { buildGifStoryboardJpeg } from "@/lib/gif-storyboard";
 import type {
   BreadcrumbItem,
   DriveItem,
@@ -546,7 +547,7 @@ export const driveService = {
   ): Promise<{
     mimeType: string;
     base64: string;
-    kind: "image" | "video" | "video-thumbnail" | "pdf";
+    kind: "image" | "gif-storyboard" | "video" | "video-thumbnail" | "pdf";
   } | null> {
     if (item.isFolder) return null;
     const mime = item.mimeType.toLowerCase();
@@ -558,6 +559,18 @@ export const driveService = {
           /^data:(image\/[^;]+);base64,(.+)$/
         );
         if (match) {
+          if (match[1].toLowerCase() === "image/gif") {
+            const storyboard = await buildGifStoryboardJpeg(
+              Buffer.from(match[2], "base64")
+            );
+            if (storyboard) {
+              return {
+                mimeType: storyboard.mimeType,
+                base64: storyboard.base64,
+                kind: storyboard.isStoryboard ? "gif-storyboard" : "image",
+              };
+            }
+          }
           return { mimeType: match[1], base64: match[2], kind: "image" };
         }
       }
@@ -567,10 +580,27 @@ export const driveService = {
       const { drive, accessToken } = ctx;
 
       try {
-        // For animated GIFs, prefer Google Drive's static JPEG/PNG thumbnail frame first
-        // because local Vision runtimes (Ollama/llama.cpp) often fail to decode multi-frame GIF bytes;
-        // fall back to raw GIF bytes (<= 10 MB) if thumbnail isn't generated yet (e.g. just uploaded).
+        // For animated GIFs (<= 15 MB), extract 4 evenly-spaced frames (start/middle/end)
+        // into a single 2x2 JPEG storyboard so Vision models see the full animation progression!
         if (mime === "image/gif") {
+          if (item.size > 0 && item.size <= 15_000_000) {
+            const res = await drive.files.get(
+              { fileId: item.id, alt: "media" },
+              { responseType: "arraybuffer" }
+            );
+            const buf = Buffer.from(res.data as ArrayBuffer);
+            if (buf.length > 0 && buf.length <= 15_000_000) {
+              const storyboard = await buildGifStoryboardJpeg(buf);
+              if (storyboard) {
+                return {
+                  mimeType: storyboard.mimeType,
+                  base64: storyboard.base64,
+                  kind: storyboard.isStoryboard ? "gif-storyboard" : "image",
+                };
+              }
+            }
+          }
+          // Fallback to Google Drive static thumbnail if GIF > 15 MB or decode failed
           const thumb = await resolveFreshThumbnailBytes(drive, item, accessToken);
           if (thumb) {
             return {
@@ -578,20 +608,6 @@ export const driveService = {
               base64: thumb.buf.toString("base64"),
               kind: "image",
             };
-          }
-          if (item.size > 0 && item.size <= 10_000_000) {
-            const res = await drive.files.get(
-              { fileId: item.id, alt: "media" },
-              { responseType: "arraybuffer" }
-            );
-            const buf = Buffer.from(res.data as ArrayBuffer);
-            if (buf.length > 0 && buf.length <= 10_000_000) {
-              return {
-                mimeType: "image/gif",
-                base64: buf.toString("base64"),
-                kind: "image",
-              };
-            }
           }
           return null;
         }
