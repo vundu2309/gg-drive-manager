@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { requireUser } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 
 export async function PATCH(
@@ -7,12 +7,9 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền chỉnh sửa tệp." },
-        { status: 403 }
-      );
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
 
     const { id } = await context.params;
@@ -46,12 +43,9 @@ export async function DELETE(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền xóa tệp." },
-        { status: 403 }
-      );
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
 
     const { id } = await context.params;

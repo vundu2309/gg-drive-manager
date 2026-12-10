@@ -2,8 +2,6 @@
 
 import { useEffect, useState } from "react";
 import {
-  CheckCircle2,
-  HardDrive,
   Loader2,
   RefreshCw,
   Shield,
@@ -31,16 +29,12 @@ interface AdminUsersModalProps {
   open: boolean;
   onClose: () => void;
   currentUserId?: string;
-  masterDriveConnected?: boolean;
-  masterDriveEmail?: string;
 }
 
 export function AdminUsersModal({
   open,
   onClose,
   currentUserId,
-  masterDriveConnected,
-  masterDriveEmail,
 }: AdminUsersModalProps) {
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -154,10 +148,10 @@ export function AdminUsersModal({
             </div>
             <div>
               <h2 className="text-[15px] font-semibold text-[#18181B]">
-                Quản trị hệ thống & Master Drive
+                Quản trị người dùng
               </h2>
               <p className="text-[12px] text-[#71717A]">
-                Quản lý kết nối Google Drive chung và tài khoản người dùng
+                Quản lý tài khoản người dùng; mỗi người dùng tự kết nối và quản lý Google Drive riêng
               </p>
             </div>
           </div>
@@ -172,52 +166,6 @@ export function AdminUsersModal({
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
-          {/* Master Google Drive Connection Card */}
-          <div className="rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] p-4">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <div
-                  className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                    masterDriveConnected
-                      ? "bg-emerald-100 text-emerald-700"
-                      : "bg-amber-100 text-amber-700"
-                  }`}
-                >
-                  <HardDrive className="h-4.5 w-4.5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[13.5px] font-semibold text-[#18181B]">
-                      Master Google Drive dùng chung
-                    </span>
-                    {masterDriveConnected && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
-                        <CheckCircle2 className="h-3 w-3" />
-                        Đã kết nối
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-0.5 text-[12px] text-[#52525B]">
-                    {masterDriveConnected
-                      ? `Kho dữ liệu gốc: ${masterDriveEmail || "Tài khoản Admin"}. Toàn bộ user truy cập chung kho này ở chế độ chỉ đọc.`
-                      : "Chưa kết nối Google Drive gốc. Bấm nút bên phải để kết nối 1 lần duy nhất."}
-                  </p>
-                </div>
-              </div>
-              <a
-                href="/api/auth/google?intent=connect-drive"
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#2563EB] px-3.5 py-2 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#1D4ED8]"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                <span>
-                  {masterDriveConnected
-                    ? "Kết nối lại Master Drive"
-                    : "Kết nối Master Drive"}
-                </span>
-              </a>
-            </div>
-          </div>
-
           {/* Error Banner */}
           {error && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12.5px] text-rose-700">

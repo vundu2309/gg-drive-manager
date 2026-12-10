@@ -1,8 +1,8 @@
-// Access policy: GET requires an authenticated, active workspace user (401/403);
-// POST requires an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
+// Access policy: GET and POST require an authenticated, active user (401/403).
+// Each user can override their own AI config; Admin saves also update the shared system default.
 import { connection, NextRequest, NextResponse } from "next/server";
 import { getPublicAiConfig, saveAiConfigCookie } from "@/lib/ai-config";
-import { getMasterDriveOwnerEmail, requireUser } from "@/lib/auth";
+import { getUserHistoryKey, requireUser } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function GET() {
@@ -11,8 +11,8 @@ export async function GET() {
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
-  const ownerEmail = await getMasterDriveOwnerEmail();
-  const config = await getPublicAiConfig(ownerEmail || undefined);
+  const userKey = getUserHistoryKey(auth.user);
+  const config = await getPublicAiConfig(userKey);
   return NextResponse.json(config);
 }
 
@@ -22,16 +22,8 @@ export async function POST(request: NextRequest) {
     if (!auth.ok) {
       return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
-    if (auth.user.role !== "admin") {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền thay đổi Cài đặt AI." },
-        { status: 403 }
-      );
-    }
-    const admin = auth.user;
-
-    const ownerEmail = (await getMasterDriveOwnerEmail()) || admin.email;
-    const userEmail = ownerEmail;
+    const user = auth.user;
+    const userKey = getUserHistoryKey(user);
     const body = (await request.json()) as {
       provider?: AiProviderId;
       geminiApiKey?: string;
@@ -78,10 +70,11 @@ export async function POST(request: NextRequest) {
           ? { ollamaEmbedModel: body.ollamaEmbedModel.trim() }
           : {}),
       },
-      userEmail
+      userKey,
+      { saveAsWorkspaceDefault: user.role === "admin" }
     );
 
-    const updated = await getPublicAiConfig(userEmail);
+    const updated = await getPublicAiConfig(userKey);
     return NextResponse.json(updated);
   } catch (err) {
     console.error("POST /api/ai/config error:", err);

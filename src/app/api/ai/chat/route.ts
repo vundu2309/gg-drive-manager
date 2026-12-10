@@ -1,6 +1,5 @@
-// Access policy: requires an authenticated, active workspace user (admin or approved member)
-// to search/chat over the shared Master Drive; write actions (update_file_description, analyze_media_batch)
-// remain restricted to admins. Unauthenticated -> 401, disabled -> 403.
+// Access policy: requires an authenticated, active user (401 unauthenticated, 403 disabled).
+// Each user searches, inspects, and updates descriptions strictly within their own personal Google Drive.
 import { NextRequest, NextResponse } from "next/server";
 import {
   convertToModelMessages,
@@ -15,11 +14,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { z } from "zod";
 import { getResolvedAiConfig } from "@/lib/ai-config";
-import {
-  getMasterDriveOwnerEmail,
-  getUserHistoryKey,
-  requireUser,
-} from "@/lib/auth";
+import { getUserHistoryKey, requireUser } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -221,10 +216,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const isAdmin = sessionUser.role === "admin";
-    const ownerEmail = await getMasterDriveOwnerEmail();
-    const userEmail = ownerEmail || sessionUser.email;
     const historyKey = getUserHistoryKey(sessionUser);
+    const userEmail = historyKey;
     const cfg = await getResolvedAiConfig(userEmail);
 
     const isConfigured =
@@ -452,26 +445,22 @@ export async function POST(request: NextRequest) {
 
           if (targetFileForAction) {
             if (correctionDesc) {
-              if (!isAdmin) {
-                preFetchedContextBlock = `\n\n[Chỉ quản trị viên mới có quyền chỉnh sửa mô tả tệp trong cơ sở dữ liệu. Hãy thông báo lịch sự cho người dùng.]`;
-              } else {
-                const updated = await updateFileDescriptionForAgent({
-                  file: targetFileForAction,
-                  userEmail,
-                  description: correctionDesc,
-                });
-                lastTotalScanned = allFiles.length;
-                lastToolMatches = [
-                  {
-                    ...targetFileForAction,
-                    relevanceScore: 100,
-                    matchReason: correctionDesc.slice(0, 120),
-                  },
-                ];
-                preFetchedContextBlock = updated.ok
-                  ? `\n\n[Đã cập nhật & lưu vĩnh viễn vào Supabase mô tả mới cho tệp "${targetFileForAction.name}" thành: "${correctionDesc}". Hãy xác nhận ngắn gọn cho người dùng rằng đã sửa và lưu lại.]`
-                  : `\n\n[Không thể cập nhật mô tả cho tệp "${targetFileForAction.name}": ${updated.error}]`;
-              }
+              const updated = await updateFileDescriptionForAgent({
+                file: targetFileForAction,
+                userEmail,
+                description: correctionDesc,
+              });
+              lastTotalScanned = allFiles.length;
+              lastToolMatches = [
+                {
+                  ...targetFileForAction,
+                  relevanceScore: 100,
+                  matchReason: correctionDesc.slice(0, 120),
+                },
+              ];
+              preFetchedContextBlock = updated.ok
+                ? `\n\n[Đã cập nhật & lưu vĩnh viễn vào Supabase mô tả mới cho tệp "${targetFileForAction.name}" thành: "${correctionDesc}". Hãy xác nhận ngắn gọn cho người dùng rằng đã sửa và lưu lại.]`
+                : `\n\n[Không thể cập nhật mô tả cho tệp "${targetFileForAction.name}": ${updated.error}]`;
             } else {
               const wantsDetailed =
                 isVisualFollowUp ||
@@ -904,9 +893,6 @@ Quy tắc bắt buộc khi trả lời về tệp:
               .describe("Mô tả nội dung mới chính xác do người dùng yêu cầu"),
           }),
           execute: async ({ fileId, description }) => {
-            if (!isAdmin) {
-              return { error: "Chỉ quản trị viên mới có quyền sửa mô tả tệp." };
-            }
             const files = await getDriveFiles(false);
             const target = files.find((f) => f.id === fileId);
             if (!target) {
@@ -979,9 +965,6 @@ Quy tắc bắt buộc khi trả lời về tệp:
             batchSize: z.number().int().min(1).max(6).optional().default(4),
           }),
           execute: async ({ batchSize }) => {
-            if (!isAdmin) {
-              return { error: "Chỉ quản trị viên mới có quyền quét và đồng bộ media." };
-            }
             if (!userEmail || !supabaseStore.isConfigured()) {
               return {
                 error:

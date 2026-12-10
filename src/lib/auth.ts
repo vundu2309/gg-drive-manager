@@ -2,7 +2,11 @@ import { cookies } from "next/headers";
 import { SignJWT, jwtVerify } from "jose";
 import { google } from "googleapis";
 import { getPublicAiConfig } from "@/lib/ai-config";
-import { supabaseStore, type AppUserRecord } from "@/lib/supabase-store";
+import {
+  supabaseStore,
+  type AppUserRecord,
+  type StoredGoogleTokens,
+} from "@/lib/supabase-store";
 import type { DriveSessionInfo, UserProfile, UserRole } from "@/types/drive";
 
 const SESSION_COOKIE_NAME = "gdrive_manager_session";
@@ -13,6 +17,7 @@ interface StoredSessionPayload {
   accessToken?: string;
   refreshToken?: string;
   expiryDate?: number;
+  driveEmail?: string;
   user: UserProfile;
 }
 
@@ -61,10 +66,21 @@ export function getUserHistoryKey(user: UserProfile): string {
   return user.email || "guest";
 }
 
-export async function setUserSession(user: UserProfile) {
+export async function setUserSession(
+  user: UserProfile,
+  tokens?: StoredGoogleTokens
+) {
   const payload: StoredSessionPayload = {
     userId: user.id,
     role: user.role,
+    ...(tokens?.accessToken
+      ? {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiryDate: tokens.expiryDate,
+          driveEmail: tokens.driveEmail,
+        }
+      : {}),
     user,
   };
   const token = await new SignJWT(payload as unknown as Record<string, unknown>)
@@ -84,7 +100,17 @@ export async function setUserSession(user: UserProfile) {
 }
 
 export async function setGoogleSession(payload: StoredSessionPayload) {
-  await setUserSession(payload.user);
+  await setUserSession(
+    payload.user,
+    payload.accessToken
+      ? {
+          accessToken: payload.accessToken,
+          refreshToken: payload.refreshToken,
+          expiryDate: payload.expiryDate,
+          driveEmail: payload.driveEmail,
+        }
+      : undefined
+  );
 }
 
 export async function clearGoogleSession() {
@@ -196,38 +222,90 @@ export async function requireAdmin(): Promise<UserProfile | null> {
   return user;
 }
 
+async function readSessionCookieTokens(): Promise<StoredGoogleTokens | null> {
+  try {
+    const cookieStore = await cookies();
+    const raw = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    if (!raw) return null;
+    const { payload } = await jwtVerify(raw, getSecretKey());
+    if (typeof payload.accessToken !== "string" || !payload.accessToken) {
+      return null;
+    }
+    return {
+      accessToken: payload.accessToken,
+      refreshToken:
+        typeof payload.refreshToken === "string"
+          ? payload.refreshToken
+          : undefined,
+      expiryDate:
+        typeof payload.expiryDate === "number" ? payload.expiryDate : undefined,
+      driveEmail:
+        typeof payload.driveEmail === "string" ? payload.driveEmail : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getStoredGoogleSession(): Promise<StoredSessionPayload | null> {
   const user = await getSessionUser();
   if (!user) return null;
+  const cookieTokens = await readSessionCookieTokens();
   return {
     userId: user.id,
     role: user.role,
-    accessToken: "master-workspace",
+    ...(cookieTokens ?? {}),
     user,
   };
 }
 
-export async function getMasterDriveOwnerEmail(): Promise<string> {
-  if (supabaseStore.isConfigured()) {
-    const ws = await supabaseStore.getWorkspaceConfig();
-    if (ws?.ownerEmail) return ws.ownerEmail.trim().toLowerCase();
-  }
-  return (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
-}
-
 /**
- * Shared Master Google Drive OAuth client for the entire workspace.
- * Loads AES-256-GCM encrypted tokens from workspace_config, refreshes automatically when expiring,
- * and persists refreshed tokens back to Supabase.
+ * Loads a user's personal Google Drive OAuth tokens from `account_settings`.
+ * Includes a seamless one-time fallback for the legacy workspace owner so their
+ * existing Drive connection keeps working without exposing it to any other user.
  */
-export async function getMasterDriveOAuthClient() {
-  if (!isGoogleOAuthConfigured() || !supabaseStore.isConfigured()) {
+async function resolvePersonalDriveTokens(
+  userKey: string
+): Promise<StoredGoogleTokens | null> {
+  if (!userKey) return null;
+  const normalized = userKey.trim().toLowerCase();
+
+  if (supabaseStore.isConfigured()) {
+    const personal = await supabaseStore.getGoogleTokens(normalized);
+    if (personal?.accessToken) return personal;
+
+    // Seamless one-time fallback ONLY if this exact user was the legacy workspace owner
+    const ws = await supabaseStore.getWorkspaceConfig();
+    if (
+      ws?.ownerEmail &&
+      ws.ownerEmail.trim().toLowerCase() === normalized &&
+      ws.googleTokens?.accessToken
+    ) {
+      const migrated: StoredGoogleTokens = {
+        ...ws.googleTokens,
+        driveEmail: ws.googleTokens.driveEmail || ws.ownerEmail,
+      };
+      await supabaseStore.saveGoogleTokens(normalized, migrated).catch(() => {});
+      return migrated;
+    }
     return null;
   }
 
-  const ws = await supabaseStore.getWorkspaceConfig();
-  const ownerEmail = ws?.ownerEmail || (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
-  const stored = ws?.googleTokens || (ownerEmail ? await supabaseStore.getGoogleTokens(ownerEmail) : null);
+  return readSessionCookieTokens();
+}
+
+/**
+ * Per-user Google Drive OAuth2 client.
+ * Loads AES-256-GCM encrypted tokens for `userKey`, refreshes automatically when expiring,
+ * and persists refreshed tokens back to that user's own `account_settings` row.
+ */
+export async function getAuthenticatedOAuthClientForUser(userKey: string) {
+  if (!isGoogleOAuthConfigured() || !userKey) {
+    return null;
+  }
+
+  const normalized = userKey.trim().toLowerCase();
+  const stored = await resolvePersonalDriveTokens(normalized);
   if (!stored?.accessToken) return null;
 
   const oauth2Client = getOAuth2Client();
@@ -245,15 +323,19 @@ export async function getMasterDriveOAuthClient() {
     try {
       const { credentials } = await oauth2Client.refreshAccessToken();
       if (credentials.access_token) {
-        await supabaseStore.saveWorkspaceDriveTokens(ownerEmail, {
+        const refreshed: StoredGoogleTokens = {
           accessToken: credentials.access_token,
           refreshToken: credentials.refresh_token || stored.refreshToken,
           expiryDate: credentials.expiry_date || undefined,
-        });
+          driveEmail: stored.driveEmail,
+        };
+        if (supabaseStore.isConfigured()) {
+          await supabaseStore.saveGoogleTokens(normalized, refreshed);
+        }
         oauth2Client.setCredentials(credentials);
       }
     } catch (err) {
-      console.error("[auth] Failed to refresh Master Drive Google token:", err);
+      console.error("[auth] Failed to refresh personal Google Drive token:", err);
       return null;
     }
   }
@@ -262,42 +344,45 @@ export async function getMasterDriveOAuthClient() {
 }
 
 export async function getAuthenticatedOAuthClient() {
-  return getMasterDriveOAuthClient();
-}
-
-export async function getAuthenticatedOAuthClientForUser(_userEmail: string) {
-  void _userEmail;
-  return getMasterDriveOAuthClient();
+  const user = await getSessionUser();
+  if (!user) return null;
+  return getAuthenticatedOAuthClientForUser(getUserHistoryKey(user));
 }
 
 export async function getSessionInfo(): Promise<DriveSessionInfo> {
   const oauthConfigured = isGoogleOAuthConfigured();
   const user = await getSessionUser();
-  const ws = supabaseStore.isConfigured()
-    ? await supabaseStore.getWorkspaceConfig()
-    : null;
-  const masterDriveConnected = Boolean(ws?.googleTokens?.accessToken);
-  const masterDriveEmail = ws?.ownerEmail || undefined;
-  const ai = await getPublicAiConfig(masterDriveEmail);
 
   if (user) {
+    const userKey = getUserHistoryKey(user);
+    const [tokens, ai] = await Promise.all([
+      resolvePersonalDriveTokens(userKey),
+      getPublicAiConfig(userKey),
+    ]);
+    const driveConnected = Boolean(tokens?.accessToken);
+    const driveEmail =
+      tokens?.driveEmail ||
+      (driveConnected && !user.email.endsWith("@driveflow.local")
+        ? user.email
+        : undefined);
+
     return {
-      mode: masterDriveConnected ? "google" : "demo",
+      mode: driveConnected ? "google" : "demo",
       authenticated: true,
       oauthConfigured,
-      masterDriveConnected,
-      masterDriveEmail,
+      driveConnected,
+      driveEmail,
       ai,
       user,
     };
   }
 
+  const ai = await getPublicAiConfig();
   return {
     mode: "demo",
     authenticated: false,
     oauthConfigured,
-    masterDriveConnected,
-    masterDriveEmail,
+    driveConnected: false,
     ai,
     user: {
       name: "Demo Workspace",

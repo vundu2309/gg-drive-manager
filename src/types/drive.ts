@@ -76,8 +76,8 @@ export interface DriveSessionInfo {
   mode: "google" | "demo";
   authenticated: boolean;
   oauthConfigured: boolean;
-  masterDriveConnected?: boolean;
-  masterDriveEmail?: string;
+  driveConnected?: boolean;
+  driveEmail?: string;
   ai: AiConfigPublic;
   user: UserProfile;
 }

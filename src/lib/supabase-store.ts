@@ -20,6 +20,7 @@ export interface StoredGoogleTokens {
   accessToken: string;
   refreshToken?: string;
   expiryDate?: number;
+  driveEmail?: string;
 }
 
 export type AiSyncJobStatus =
@@ -723,12 +724,17 @@ export const supabaseStore = {
     if (!db || !email || !tokens.accessToken) return false;
 
     const normalized = normalizeEmail(email);
-    // Preserve an existing refreshToken if the new payload doesn't include one
+    // Preserve existing refreshToken and driveEmail if the new payload omits them
     let merged: StoredGoogleTokens = { ...tokens };
-    if (!merged.refreshToken) {
+    if (!merged.refreshToken || !merged.driveEmail) {
       const existing = await this.getGoogleTokens(normalized);
-      if (existing?.refreshToken) {
-        merged = { ...merged, refreshToken: existing.refreshToken };
+      if (existing) {
+        if (!merged.refreshToken && existing.refreshToken) {
+          merged = { ...merged, refreshToken: existing.refreshToken };
+        }
+        if (!merged.driveEmail && existing.driveEmail) {
+          merged = { ...merged, driveEmail: existing.driveEmail };
+        }
       }
     }
 

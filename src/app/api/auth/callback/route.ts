@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { google } from "googleapis";
 import {
   appUserToProfile,
-  getMasterDriveOwnerEmail,
   getOAuth2Client,
-  requireAdmin,
+  getUserHistoryKey,
+  requireUser,
   setUserSession,
 } from "@/lib/auth";
 import { supabaseStore } from "@/lib/supabase-store";
@@ -42,30 +42,33 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(`${origin}/login?authError=no_email`);
     }
 
-    // Flow A: Admin connecting or reconnecting the shared Master Google Drive
+    const tokenPayload = {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token || undefined,
+      expiryDate: tokens.expiry_date || undefined,
+      driveEmail: email,
+    };
+
+    // Flow A: Any logged-in user (e.g., username/password user) connecting their personal Google Drive
     if (state === "connect-drive") {
-      const admin = await requireAdmin();
-      if (!admin) {
-        return NextResponse.redirect(`${origin}/?authError=admin_required`);
+      const auth = await requireUser();
+      if (!auth.ok) {
+        return NextResponse.redirect(`${origin}/login?authError=login_required`);
       }
 
+      const userKey = getUserHistoryKey(auth.user);
       if (supabaseStore.isConfigured()) {
-        await supabaseStore.saveWorkspaceDriveTokens(email, {
-          accessToken: tokens.access_token,
-          refreshToken: tokens.refresh_token || undefined,
-          expiryDate: tokens.expiry_date || undefined,
-        });
+        await supabaseStore.saveGoogleTokens(userKey, tokenPayload);
+      } else {
+        await setUserSession(auth.user, tokenPayload);
       }
 
       return NextResponse.redirect(`${origin}/?driveConnected=1`);
     }
 
-    // Flow B: Normal User (or Admin) logging in with Google Account (identity only)
-    const ownerEmail = await getMasterDriveOwnerEmail();
+    // Flow B: User signing in with Google Account — also connects their personal Google Drive immediately
     const adminEnv = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
-    const shouldBeAdmin =
-      (Boolean(ownerEmail) && email === ownerEmail) ||
-      (Boolean(adminEnv) && email === adminEnv);
+    const shouldBeAdmin = Boolean(adminEnv) && email === adminEnv;
 
     if (supabaseStore.isConfigured()) {
       const user = await supabaseStore.upsertGoogleUser({
@@ -84,15 +87,21 @@ export async function GET(request: NextRequest) {
         return NextResponse.redirect(`${origin}/login?authError=account_disabled`);
       }
 
-      await setUserSession(appUserToProfile(user));
+      const profile = appUserToProfile(user);
+      const userKey = getUserHistoryKey(profile);
+      await supabaseStore.saveGoogleTokens(userKey, tokenPayload);
+      await setUserSession(profile);
     } else {
-      await setUserSession({
-        id: googleSub,
-        name: displayName,
-        email,
-        picture,
-        role: shouldBeAdmin ? "admin" : "member",
-      });
+      await setUserSession(
+        {
+          id: googleSub,
+          name: displayName,
+          email,
+          picture,
+          role: shouldBeAdmin ? "admin" : "member",
+        },
+        tokenPayload
+      );
     }
 
     return NextResponse.redirect(`${origin}/?connected=1`);

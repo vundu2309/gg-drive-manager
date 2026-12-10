@@ -1,7 +1,7 @@
-// Access policy: requires an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
+// Access policy: requires an authenticated, active user (401 unauthenticated, 403 disabled).
 import { NextRequest, NextResponse } from "next/server";
 import { getResolvedAiConfig } from "@/lib/ai-config";
-import { getMasterDriveOwnerEmail, requireUser } from "@/lib/auth";
+import { getUserHistoryKey, requireUser } from "@/lib/auth";
 import type { AiProviderId } from "@/types/drive";
 
 export async function POST(request: NextRequest) {
@@ -11,12 +11,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { ok: false, error: auth.error },
         { status: auth.status }
-      );
-    }
-    if (auth.user.role !== "admin") {
-      return NextResponse.json(
-        { ok: false, error: "Chỉ quản trị viên mới có quyền kiểm tra Cài đặt AI." },
-        { status: 403 }
       );
     }
 
@@ -33,8 +27,8 @@ export async function POST(request: NextRequest) {
       ollamaModel?: string;
     };
 
-    const ownerEmail = await getMasterDriveOwnerEmail();
-    const saved = await getResolvedAiConfig(ownerEmail || undefined);
+    const userKey = getUserHistoryKey(auth.user);
+    const saved = await getResolvedAiConfig(userKey);
     const provider = body.provider || saved.provider;
     const started = Date.now();
 

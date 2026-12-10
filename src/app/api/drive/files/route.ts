@@ -1,5 +1,5 @@
 import { after, NextRequest, NextResponse } from "next/server";
-import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
+import { getUserHistoryKey, requireUser } from "@/lib/auth";
 import { getResolvedAiConfig } from "@/lib/ai-config";
 import { syncUploadedFilesToIndex } from "@/lib/ai-search";
 import { driveService } from "@/lib/drive-service";
@@ -34,13 +34,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
-    const admin = await requireAdmin();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền tải tệp hoặc tạo thư mục." },
-        { status: 403 }
-      );
+    const auth = await requireUser();
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
+    const userKey = getUserHistoryKey(auth.user);
 
     const contentType = request.headers.get("content-type") || "";
 
@@ -72,12 +70,11 @@ export async function POST(request: NextRequest) {
       // Auto-sync newly uploaded file(s) into Supabase pgvector (metadata + chunks + media caption)
       let autoSyncScheduled = false;
       if (uploaded.length > 0 && supabaseStore.isConfigured()) {
-        const ownerEmail = await getMasterDriveOwnerEmail();
-        if (ownerEmail) {
+        if (userKey) {
           autoSyncScheduled = true;
           const runAutoSync = async () => {
             try {
-              const cfg = await getResolvedAiConfig(ownerEmail);
+              const cfg = await getResolvedAiConfig(userKey);
               const useVoyageMultimodal = Boolean(
                 cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
               );
@@ -85,16 +82,16 @@ export async function POST(request: NextRequest) {
                 useVoyageMultimodal ||
                 cfg.provider === "ollama" ||
                 cfg.provider === "openai";
-              await syncUploadedFilesToIndex(ownerEmail, uploaded, {
+              await syncUploadedFilesToIndex(userKey, uploaded, {
                 contentLoader: (item) =>
                   driveService.readFileContentForAi(item, {
-                    userEmail: ownerEmail,
+                    userEmail: userKey,
                     maxChars: 40_000,
                   }),
                 mediaLoader: (item) =>
                   driveService.readMediaForAi(item, {
                     preferVideoThumbnail,
-                    userEmail: ownerEmail,
+                    userEmail: userKey,
                   }),
               });
             } catch (syncErr) {

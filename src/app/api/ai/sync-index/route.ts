@@ -1,6 +1,11 @@
-// Access policy: requires an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
+// Access policy: requires an authenticated, active user (401 unauthenticated, 403 disabled).
+// Syncs embeddings strictly for the authenticated user's own personal Google Drive.
 import { NextRequest, NextResponse } from "next/server";
-import { getMasterDriveOwnerEmail, requireUser } from "@/lib/auth";
+import {
+  getAuthenticatedOAuthClientForUser,
+  getUserHistoryKey,
+  requireUser,
+} from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -14,20 +19,16 @@ export async function POST(request: NextRequest) {
     if (!auth.ok) {
       return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
-    if (auth.user.role !== "admin") {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền đồng bộ AI Vector Index." },
-        { status: 403 }
-      );
-    }
 
-    const userEmail = await getMasterDriveOwnerEmail();
-    if (!userEmail) {
+    const userKey = getUserHistoryKey(auth.user);
+    const oauthClient = await getAuthenticatedOAuthClientForUser(userKey);
+    if (!oauthClient) {
       return NextResponse.json(
-        { error: "Chưa kết nối Master Google Drive để đồng bộ AI Vector Index." },
+        { error: "Chưa kết nối Google Drive cá nhân để đồng bộ AI Vector Index." },
         { status: 400 }
       );
     }
+    const userEmail = userKey;
 
     if (!supabaseStore.isConfigured()) {
       return NextResponse.json(

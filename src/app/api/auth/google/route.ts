@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   getOAuth2Client,
   isGoogleOAuthConfigured,
-  requireAdmin,
+  requireUser,
 } from "@/lib/auth";
 
 export async function GET(request: NextRequest) {
@@ -21,12 +21,12 @@ export async function GET(request: NextRequest) {
       ? "connect-drive"
       : "login";
 
-  // Only Admin can connect/reconnect the shared Master Google Drive
+  // Any authenticated active user can connect or reconnect their own personal Google Drive
   if (intent === "connect-drive") {
-    const admin = await requireAdmin();
-    if (!admin) {
+    const auth = await requireUser();
+    if (!auth.ok) {
       return NextResponse.redirect(
-        new URL("/?authError=admin_required", request.nextUrl.origin)
+        new URL("/login?authError=login_required", request.nextUrl.origin)
       );
     }
   }
@@ -34,23 +34,18 @@ export async function GET(request: NextRequest) {
   const origin = request.nextUrl.origin;
   const oauth2Client = getOAuth2Client(origin);
 
-  const scopes =
-    intent === "connect-drive"
-      ? [
-          "https://www.googleapis.com/auth/drive",
-          "https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
-          "https://www.googleapis.com/auth/userinfo.profile",
-          "https://www.googleapis.com/auth/userinfo.email",
-        ]
-      : [
-          "openid",
-          "https://www.googleapis.com/auth/userinfo.profile",
-          "https://www.googleapis.com/auth/userinfo.email",
-        ];
+  // Both Google Login and Connect Drive request personal Drive + Photos scopes
+  // so Google users are connected to their own Drive right upon sign-in.
+  const scopes = [
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
+    "https://www.googleapis.com/auth/userinfo.profile",
+    "https://www.googleapis.com/auth/userinfo.email",
+  ];
 
   const authUrl = oauth2Client.generateAuthUrl({
-    access_type: intent === "connect-drive" ? "offline" : "online",
-    prompt: intent === "connect-drive" ? "consent" : "select_account",
+    access_type: "offline",
+    prompt: "select_account consent",
     state: intent,
     scope: scopes,
   });

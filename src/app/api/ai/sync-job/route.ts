@@ -1,9 +1,10 @@
-// Access policy: GET requires an authenticated, active workspace user (401/403);
-// POST and DELETE require an authenticated, active admin user (401 unauthenticated, 403 disabled or non-admin).
+// Access policy: GET, POST, DELETE require an authenticated, active user (401/403).
+// Each user manages background AI sync jobs strictly for their own personal Google Drive.
 import { NextResponse } from "next/server";
 import { start } from "workflow/api";
 import {
-  getMasterDriveOwnerEmail,
+  getAuthenticatedOAuthClientForUser,
+  getUserHistoryKey,
   requireUser,
 } from "@/lib/auth";
 import { supabaseStore } from "@/lib/supabase-store";
@@ -22,12 +23,12 @@ export async function GET() {
       return NextResponse.json({ job: null });
     }
 
-    const ownerEmail = await getMasterDriveOwnerEmail();
-    if (!ownerEmail) {
+    const userKey = getUserHistoryKey(auth.user);
+    if (!userKey) {
       return NextResponse.json({ job: null });
     }
 
-    const job = await supabaseStore.getAiSyncJob(ownerEmail);
+    const job = await supabaseStore.getAiSyncJob(userKey);
     if (!job) {
       return NextResponse.json({ job: null });
     }
@@ -36,14 +37,14 @@ export async function GET() {
       job.status === "running" &&
       Date.now() - new Date(job.updatedAt).getTime() > STALE_JOB_MS
     ) {
-      await supabaseStore.upsertAiSyncJob(ownerEmail, {
+      await supabaseStore.upsertAiSyncJob(userKey, {
         status: "failed",
         stage: "failed",
         message:
           "Tác vụ đồng bộ nền bị gián đoạn quá lâu. Hãy bấm Đồng bộ AI để chạy tiếp.",
         error: "Stale workflow heartbeat",
       });
-      const updated = await supabaseStore.getAiSyncJob(ownerEmail);
+      const updated = await supabaseStore.getAiSyncJob(userKey);
       return NextResponse.json({ job: updated });
     }
 
@@ -63,12 +64,6 @@ export async function POST() {
     if (!auth.ok) {
       return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
-    if (auth.user.role !== "admin") {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền chạy Đồng bộ AI." },
-        { status: 403 }
-      );
-    }
 
     if (!supabaseStore.isConfigured()) {
       return NextResponse.json(
@@ -77,15 +72,16 @@ export async function POST() {
       );
     }
 
-    const ownerEmail = await getMasterDriveOwnerEmail();
-    if (!ownerEmail) {
+    const userKey = getUserHistoryKey(auth.user);
+    const oauthClient = await getAuthenticatedOAuthClientForUser(userKey);
+    if (!oauthClient) {
       return NextResponse.json(
-        { error: "Chưa kết nối Master Google Drive. Hãy kết nối trước khi đồng bộ." },
+        { error: "Chưa kết nối Google Drive cá nhân. Hãy kết nối trước khi đồng bộ." },
         { status: 400 }
       );
     }
 
-    const existing = await supabaseStore.getAiSyncJob(ownerEmail);
+    const existing = await supabaseStore.getAiSyncJob(userKey);
     if (
       existing?.status === "running" &&
       Date.now() - new Date(existing.updatedAt).getTime() <= STALE_JOB_MS
@@ -94,7 +90,7 @@ export async function POST() {
     }
 
     const nowIso = new Date().toISOString();
-    await supabaseStore.upsertAiSyncJob(ownerEmail, {
+    await supabaseStore.upsertAiSyncJob(userKey, {
       runId: null,
       status: "running",
       stage: "metadata",
@@ -104,12 +100,12 @@ export async function POST() {
       startedAt: nowIso,
     });
 
-    const run = await start(aiSyncWorkflow, [ownerEmail]);
-    await supabaseStore.upsertAiSyncJob(ownerEmail, {
+    const run = await start(aiSyncWorkflow, [userKey]);
+    await supabaseStore.upsertAiSyncJob(userKey, {
       runId: run.runId,
     });
 
-    const job = await supabaseStore.getAiSyncJob(ownerEmail);
+    const job = await supabaseStore.getAiSyncJob(userKey);
     return NextResponse.json({ job, runId: run.runId });
   } catch (err) {
     console.error("POST /api/ai/sync-job error:", err);
@@ -131,23 +127,17 @@ export async function DELETE() {
     if (!auth.ok) {
       return NextResponse.json({ error: auth.error }, { status: auth.status });
     }
-    if (auth.user.role !== "admin") {
-      return NextResponse.json(
-        { error: "Chỉ quản trị viên mới có quyền dừng Đồng bộ AI." },
-        { status: 403 }
-      );
-    }
 
-    const ownerEmail = await getMasterDriveOwnerEmail();
-    if (ownerEmail && supabaseStore.isConfigured()) {
-      await supabaseStore.upsertAiSyncJob(ownerEmail, {
+    const userKey = getUserHistoryKey(auth.user);
+    if (userKey && supabaseStore.isConfigured()) {
+      await supabaseStore.upsertAiSyncJob(userKey, {
         status: "cancelled",
         stage: "cancelled",
         message: "Đang dừng đồng bộ nền trên server...",
       });
     }
 
-    const job = ownerEmail ? await supabaseStore.getAiSyncJob(ownerEmail) : null;
+    const job = userKey ? await supabaseStore.getAiSyncJob(userKey) : null;
     return NextResponse.json({ job });
   } catch (err) {
     console.error("DELETE /api/ai/sync-job error:", err);

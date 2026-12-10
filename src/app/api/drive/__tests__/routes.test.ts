@@ -31,8 +31,7 @@ vi.mock("@/lib/auth", () => ({
     email: "admin@driveflow.app",
     role: "admin",
   }),
-  getMasterDriveOwnerEmail: vi.fn().mockResolvedValue(""),
-  getUserHistoryKey: vi.fn().mockReturnValue("admin@driveflow.app"),
+  getUserHistoryKey: vi.fn((u: { email?: string }) => u?.email || "admin@driveflow.app"),
 }));
 
 const getResolvedAiConfigMock = vi.fn().mockResolvedValue({
@@ -191,7 +190,21 @@ describe("Drive API routes", () => {
     );
     expect(unauthSync.status).toBe(401);
 
-    // 2. Active non-admin member -> 403 on admin-only sync-index, 200 on ai-search when AI configured
+    // 2. Disabled user -> 403 on sync-index
+    requireUserMock.mockResolvedValue({
+      ok: false,
+      status: 403,
+      error: "Tài khoản của bạn đã bị khóa.",
+    });
+
+    const disabledSync = await syncIndex(
+      new NextRequest("http://localhost:3005/api/ai/sync-index", {
+        method: "POST",
+      })
+    );
+    expect(disabledSync.status).toBe(403);
+
+    // 3. Active member manages their own personal Drive -> 400 on sync-index if personal Drive not connected yet, 200 on ai-search
     requireUserMock.mockResolvedValue({
       ok: true,
       user: {
@@ -207,7 +220,7 @@ describe("Drive API routes", () => {
         method: "POST",
       })
     );
-    expect(memberSync.status).toBe(403);
+    expect(memberSync.status).toBe(400);
 
     getResolvedAiConfigMock.mockResolvedValue({
       provider: "gemini",

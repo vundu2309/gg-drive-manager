@@ -3,7 +3,8 @@ import { google, drive_v3 } from "googleapis";
 import {
   getAuthenticatedOAuthClient,
   getAuthenticatedOAuthClientForUser,
-  getStoredGoogleSession,
+  getSessionUser,
+  getUserHistoryKey,
 } from "@/lib/auth";
 import { demoStore, FOLDER_MIME_TYPE } from "@/lib/demo-store";
 import { buildGifStoryboardJpeg } from "@/lib/gif-storyboard";
@@ -295,8 +296,9 @@ export const driveService = {
       return demoStore.getAllFiles(includeTrash);
     }
 
+    const sessionUser = options?.userEmail ? null : await getSessionUser();
     const userEmail =
-      options?.userEmail || (await getStoredGoogleSession())?.user?.email;
+      options?.userEmail || (sessionUser ? getUserHistoryKey(sessionUser) : undefined);
     const cacheKey = userEmail ? `${userEmail}:${includeTrash}` : null;
 
     if (cacheKey && !options?.bypassCache) {
@@ -358,8 +360,10 @@ export const driveService = {
       },
       fields: DRIVE_FIELDS,
     });
-    const session = await getStoredGoogleSession();
-    invalidateSearchableFilesCacheForUser(session?.user?.email);
+    const sessionUser = await getSessionUser();
+    invalidateSearchableFilesCacheForUser(
+      sessionUser ? getUserHistoryKey(sessionUser) : undefined
+    );
     return mapGoogleFile(res.data);
   },
 
@@ -416,8 +420,10 @@ export const driveService = {
       },
       fields: DRIVE_FIELDS,
     });
-    const session = await getStoredGoogleSession();
-    invalidateSearchableFilesCacheForUser(session?.user?.email);
+    const sessionUser = await getSessionUser();
+    invalidateSearchableFilesCacheForUser(
+      sessionUser ? getUserHistoryKey(sessionUser) : undefined
+    );
     return mapGoogleFile(res.data);
   },
 
@@ -463,8 +469,10 @@ export const driveService = {
       requestBody,
       fields: DRIVE_FIELDS,
     });
-    const session = await getStoredGoogleSession();
-    invalidateSearchableFilesCacheForUser(session?.user?.email);
+    const sessionUser = await getSessionUser();
+    invalidateSearchableFilesCacheForUser(
+      sessionUser ? getUserHistoryKey(sessionUser) : undefined
+    );
     return mapGoogleFile(res.data);
   },
 
@@ -473,8 +481,10 @@ export const driveService = {
     if (!drive) return demoStore.deletePermanently(id);
 
     await drive.files.delete({ fileId: id });
-    const session = await getStoredGoogleSession();
-    invalidateSearchableFilesCacheForUser(session?.user?.email);
+    const sessionUser = await getSessionUser();
+    invalidateSearchableFilesCacheForUser(
+      sessionUser ? getUserHistoryKey(sessionUser) : undefined
+    );
     return true;
   },
 

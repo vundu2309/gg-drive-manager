@@ -1,6 +1,5 @@
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { getMasterDriveOwnerEmail } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { searchDriveForAgent } from "@/lib/ai-search";
 import type { DriveItem } from "@/types/drive";
@@ -165,10 +164,18 @@ async function main() {
     process.exit(1);
   }
 
-  const ownerEmail = await getMasterDriveOwnerEmail();
+  const userArg = args.find((a) => a.startsWith("--user="))?.slice("--user=".length);
+  const ownerEmail = (
+    userArg ||
+    process.env.EVAL_USER_EMAIL ||
+    process.env.ADMIN_EMAIL ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
   if (!ownerEmail) {
     console.error(
-      "Chưa tìm thấy Master Drive ownerEmail (kiểm tra .env.local và kết nối Supabase/Drive)."
+      "Thiếu tài khoản đánh giá. Truyền --user=<email> hoặc đặt EVAL_USER_EMAIL / ADMIN_EMAIL trong .env.local."
     );
     process.exit(1);
   }

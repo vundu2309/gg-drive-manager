@@ -1,11 +1,7 @@
-// Access policy: requires an authenticated, active workspace user (admin or approved member).
-// Unauthenticated requests receive 401; disabled accounts receive 403.
+// Access policy: requires an authenticated, active user (401 unauthenticated, 403 disabled).
+// Searches strictly within the authenticated user's own personal Google Drive & pgvector namespace.
 import { NextRequest, NextResponse } from "next/server";
-import {
-  getMasterDriveOwnerEmail,
-  getUserHistoryKey,
-  requireUser,
-} from "@/lib/auth";
+import { getUserHistoryKey, requireUser } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
 import { supabaseStore } from "@/lib/supabase-store";
 import {
@@ -36,9 +32,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const ownerEmail = await getMasterDriveOwnerEmail();
-    const userEmail = ownerEmail || user.email;
-    const historyKey = getUserHistoryKey(user);
+    const userKey = getUserHistoryKey(user);
+    const userEmail = userKey;
+    const historyKey = userKey;
 
     const includeTrash = /thùng rác|thung rac|đã xóa|da xoa|trash/i.test(query);
     const files = await driveService.getSearchableFiles(includeTrash);

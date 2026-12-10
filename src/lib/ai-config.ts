@@ -58,7 +58,8 @@ async function getStoredAiConfigCookie(): Promise<StoredAiConfig | null> {
 
 export async function saveAiConfigCookie(
   patch: Partial<StoredAiConfig>,
-  userEmail?: string
+  userEmail?: string,
+  options?: { saveAsWorkspaceDefault?: boolean }
 ) {
   const dbSettings =
     userEmail && supabaseStore.isConfigured()
@@ -118,11 +119,13 @@ export async function saveAiConfigCookie(
         : current?.ollamaEmbedModel,
   };
 
-  // Persist encrypted AI config to shared workspace_config (and legacy account_settings) in Supabase
+  // Persist per-user encrypted AI config in account_settings; only Admin updates shared system default
   if (supabaseStore.isConfigured()) {
-    await supabaseStore.saveWorkspaceAiConfig(merged, userEmail);
     if (userEmail) {
       await supabaseStore.upsertAccountSettings(userEmail, { aiConfig: merged });
+    }
+    if (options?.saveAsWorkspaceDefault) {
+      await supabaseStore.saveWorkspaceAiConfig(merged, userEmail);
     }
   }
 
@@ -142,18 +145,53 @@ export async function saveAiConfigCookie(
   });
 }
 
+function mergeStoredAiConfig(
+  base: StoredAiConfig | null | undefined,
+  override: StoredAiConfig | null | undefined
+): StoredAiConfig | null {
+  if (!base && !override) return null;
+  if (!base) return override ?? null;
+  if (!override) return base;
+
+  const pickStr = (ov?: string, bs?: string) =>
+    ov !== undefined && ov.trim() !== "" ? ov : bs;
+
+  return {
+    provider:
+      override.provider && override.provider !== "none"
+        ? override.provider
+        : base.provider,
+    geminiApiKey: pickStr(override.geminiApiKey, base.geminiApiKey),
+    geminiModel: pickStr(override.geminiModel, base.geminiModel),
+    openAiApiKey: pickStr(override.openAiApiKey, base.openAiApiKey),
+    openAiBaseUrl: pickStr(override.openAiBaseUrl, base.openAiBaseUrl),
+    openAiModel: pickStr(override.openAiModel, base.openAiModel),
+    voyageApiKey: pickStr(override.voyageApiKey, base.voyageApiKey),
+    voyageEmbedModel: pickStr(override.voyageEmbedModel, base.voyageEmbedModel),
+    voyageRerankModel: pickStr(override.voyageRerankModel, base.voyageRerankModel),
+    useVoyageRerank:
+      override.useVoyageRerank !== undefined
+        ? override.useVoyageRerank
+        : base.useVoyageRerank,
+    ollamaBaseUrl: pickStr(override.ollamaBaseUrl, base.ollamaBaseUrl),
+    ollamaModel: pickStr(override.ollamaModel, base.ollamaModel),
+    ollamaEmbedModel: pickStr(override.ollamaEmbedModel, base.ollamaEmbedModel),
+  };
+}
+
 export async function getResolvedAiConfig(
   userEmail?: string
 ): Promise<ResolvedAiConfig> {
-  const wsConfig = supabaseStore.isConfigured()
-    ? await supabaseStore.getWorkspaceConfig()
-    : null;
-  const dbSettings =
-    !wsConfig?.aiConfig && userEmail && supabaseStore.isConfigured()
-      ? await supabaseStore.getAccountSettings(userEmail)
-      : null;
-  const stored =
-    wsConfig?.aiConfig ?? dbSettings?.aiConfig ?? (await getStoredAiConfigCookie());
+  const [wsConfig, dbSettings] = supabaseStore.isConfigured()
+    ? await Promise.all([
+        supabaseStore.getWorkspaceConfig(),
+        userEmail ? supabaseStore.getAccountSettings(userEmail) : Promise.resolve(null),
+      ])
+    : [null, null];
+
+  // Shared system default (workspace_config) overridden by per-user config (account_settings)
+  const mergedDb = mergeStoredAiConfig(wsConfig?.aiConfig, dbSettings?.aiConfig);
+  const stored = mergedDb ?? (await getStoredAiConfigCookie());
 
   const geminiApiKey = (
     stored?.geminiApiKey ||
