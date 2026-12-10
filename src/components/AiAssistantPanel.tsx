@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { FileIcon } from "@/components/FileIcon";
+import { extractClipboardImageFiles } from "@/lib/clipboard-image";
 import { formatBytes, formatRelativeDate } from "@/lib/format";
 import type {
   AiConfigPublic,
@@ -53,6 +54,7 @@ interface AiAssistantPanelProps {
   hydratedHistory?: AiChatTurn[];
   onClearHistory?: () => void | Promise<void>;
   onMessageCountChange?: (count: number) => void;
+  onUploadPastedFiles?: (files: File[]) => Promise<DriveItem[]>;
 }
 
 function buildDynamicPrompts(
@@ -243,8 +245,10 @@ export function AiAssistantPanel({
   hydratedHistory,
   onClearHistory,
   onMessageCountChange,
+  onUploadPastedFiles,
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
+  const [uploadingPasted, setUploadingPasted] = useState(false);
   const [syncingAi, setSyncingAi] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
@@ -537,6 +541,30 @@ export function AiAssistantPanel({
     setTimeout(() => {
       setHighlightedMsgId((cur) => (cur === messageId ? null : cur));
     }, 1400);
+  }
+
+  async function handlePasteInComposer(e: React.ClipboardEvent<HTMLInputElement>) {
+    if (!onUploadPastedFiles || uploadingPasted) return;
+    const images = extractClipboardImageFiles(e.clipboardData);
+    if (images.length === 0) return;
+
+    e.preventDefault();
+    setUploadingPasted(true);
+    try {
+      const uploadedItems = await onUploadPastedFiles(images);
+      for (const item of uploadedItems) {
+        addReplyTarget({
+          kind: "file",
+          fileId: item.id,
+          fileName: item.name,
+          mimeType: item.mimeType,
+          isFolder: item.isFolder,
+          size: item.size,
+        });
+      }
+    } finally {
+      setUploadingPasted(false);
+    }
   }
 
   function handleSend(textToSend?: string) {
@@ -1416,6 +1444,7 @@ export function AiAssistantPanel({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={handlePasteInComposer}
             onKeyDown={(e) => {
               if (e.key === "Escape" && replyTargets.length > 0) {
                 e.preventDefault();
@@ -1423,12 +1452,17 @@ export function AiAssistantPanel({
               }
             }}
             placeholder={
-              replyTargets.length > 0
-                ? "Nhập câu hỏi trả lời cho ngữ cảnh đã chọn..."
-                : "Hỏi AI tìm tệp, đọc nội dung hoặc thống kê..."
+              uploadingPasted
+                ? "Đang tải ảnh vừa dán lên Drive & đồng bộ AI..."
+                : replyTargets.length > 0
+                  ? "Nhập câu hỏi trả lời cho ngữ cảnh đã chọn..."
+                  : "Hỏi AI tìm tệp hoặc Ctrl+V dán ảnh..."
             }
             className="w-full bg-transparent text-[16px] text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none sm:text-[13px]"
           />
+          {uploadingPasted && (
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" />
+          )}
           {isStreaming ? (
             <button
               type="button"

@@ -380,13 +380,19 @@ export const driveService = {
     parentId?: string;
   }): Promise<DriveItem> {
     const drive = await getDriveClient();
-    const { buffer, name, mimeType, parentId = "root" } = params;
+    const { buffer, name, parentId = "root" } = params;
+    const lowerName = name.toLowerCase();
+    const mimeType =
+      (!params.mimeType || params.mimeType === "application/octet-stream") &&
+      lowerName.endsWith(".gif")
+        ? "image/gif"
+        : params.mimeType || "application/octet-stream";
 
     if (!drive) {
       let previewContent: string | undefined;
       if (mimeType.startsWith("text/") || mimeType === "application/json") {
         previewContent = buffer.toString("utf-8").slice(0, 12000);
-      } else if (mimeType.startsWith("image/") && buffer.length <= 2_500_000) {
+      } else if (mimeType.startsWith("image/") && buffer.length <= 5_000_000) {
         previewContent = `data:${mimeType};base64,${buffer.toString("base64")}`;
       }
       return demoStore.uploadFile({
@@ -561,6 +567,35 @@ export const driveService = {
       const { drive, accessToken } = ctx;
 
       try {
+        // For animated GIFs, prefer Google Drive's static JPEG/PNG thumbnail frame first
+        // because local Vision runtimes (Ollama/llama.cpp) often fail to decode multi-frame GIF bytes;
+        // fall back to raw GIF bytes (<= 10 MB) if thumbnail isn't generated yet (e.g. just uploaded).
+        if (mime === "image/gif") {
+          const thumb = await resolveFreshThumbnailBytes(drive, item, accessToken);
+          if (thumb) {
+            return {
+              mimeType: thumb.contentType,
+              base64: thumb.buf.toString("base64"),
+              kind: "image",
+            };
+          }
+          if (item.size > 0 && item.size <= 10_000_000) {
+            const res = await drive.files.get(
+              { fileId: item.id, alt: "media" },
+              { responseType: "arraybuffer" }
+            );
+            const buf = Buffer.from(res.data as ArrayBuffer);
+            if (buf.length > 0 && buf.length <= 10_000_000) {
+              return {
+                mimeType: "image/gif",
+                base64: buf.toString("base64"),
+                kind: "image",
+              };
+            }
+          }
+          return null;
+        }
+
         // Prefer original crisp image (<= 3 MB) so Vision models see accurate fine-grained details
         // instead of Google Drive's low-resolution (~220px) thumbnail
         if (item.size > 0 && item.size <= 3_000_000) {

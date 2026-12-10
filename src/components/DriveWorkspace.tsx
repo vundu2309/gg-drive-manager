@@ -55,6 +55,7 @@ import {
   OAuthSetupModal,
   RenameModal,
 } from "@/components/ActionModals";
+import { extractClipboardImageFiles } from "@/lib/clipboard-image";
 import { formatBytes, formatRelativeDate, getFileKindLabel } from "@/lib/format";
 import type {
   BreadcrumbItem,
@@ -446,6 +447,31 @@ export function DriveWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  // Global clipboard paste (Ctrl/Cmd+V): upload pasted images/GIFs directly to the open Drive folder
+  useEffect(() => {
+    const canUpload = session?.user?.role === "admin";
+    if (!canUpload) return;
+    const onPaste = (e: ClipboardEvent) => {
+      if (activeView === "trash" || activeView === "photos") return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const images = extractClipboardImageFiles(e.clipboardData);
+      if (images.length === 0) return;
+      e.preventDefault();
+      void handleUploadFiles(images);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.user?.role, activeView, folderId]);
+
   // Close item dropdown on outside click
   useEffect(() => {
     if (!openMenuId) return;
@@ -519,9 +545,11 @@ export function DriveWorkspace() {
     }
   }
 
-  async function handleUploadFiles(fileList: FileList | File[]) {
+  async function handleUploadFiles(
+    fileList: FileList | File[]
+  ): Promise<DriveItem[]> {
     const files = Array.from(fileList);
-    if (files.length === 0) return;
+    if (files.length === 0) return [];
 
     const totalSize = files.reduce((acc, f) => acc + f.size, 0);
     const label =
@@ -540,7 +568,10 @@ export function DriveWorkspace() {
       formData.append("parentId", activeView === "my-drive" ? folderId : "root");
       files.forEach((f) => formData.append("files", f));
 
-      await new Promise<void>((resolve, reject) => {
+      const uploadRes = await new Promise<{
+        items: DriveItem[];
+        autoSyncScheduled?: boolean;
+      }>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/drive/files");
 
@@ -556,7 +587,18 @@ export function DriveWorkspace() {
 
         xhr.onload = () => {
           if (xhr.status >= 200 && xhr.status < 300) {
-            resolve();
+            try {
+              const parsed = JSON.parse(xhr.responseText || "{}") as {
+                items?: DriveItem[];
+                autoSyncScheduled?: boolean;
+              };
+              resolve({
+                items: Array.isArray(parsed.items) ? parsed.items : [],
+                autoSyncScheduled: Boolean(parsed.autoSyncScheduled),
+              });
+            } catch {
+              resolve({ items: [] });
+            }
           } else {
             reject(new Error("upload_failed"));
           }
@@ -570,14 +612,19 @@ export function DriveWorkspace() {
         detail: "Đang cập nhật danh sách Drive...",
       });
       await fetchFiles();
+      const syncSuffix = uploadRes.autoSyncScheduled
+        ? " · Đang tự động đồng bộ AI"
+        : "";
       finishTask(
         taskId,
-        files.length === 1
+        (files.length === 1
           ? `Đã tải lên "${files[0].name}"`
-          : `Đã tải lên ${files.length} tệp`
+          : `Đã tải lên ${files.length} tệp`) + syncSuffix
       );
+      return uploadRes.items;
     } catch {
       failTask(taskId, "Lỗi khi tải tệp lên.");
+      return [];
     } finally {
       setUploading(false);
     }
@@ -1628,6 +1675,7 @@ export function DriveWorkspace() {
               hydratedHistory={aiTurns}
               onClearHistory={handleClearAiHistory}
               onMessageCountChange={setAiMessageCount}
+              onUploadPastedFiles={isAdmin ? handleUploadFiles : undefined}
             />
             {rightPane === "preview" && (
               <FilePreviewDrawer

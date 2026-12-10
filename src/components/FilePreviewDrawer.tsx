@@ -66,9 +66,19 @@ export function FilePreviewDrawer({
   const showFullscreen = fullscreenPreview && !isPreviewBlocked;
 
   const isImage = item.mimeType.startsWith("image/");
+  const isGif =
+    item.mimeType.toLowerCase() === "image/gif" ||
+    item.name.toLowerCase().endsWith(".gif");
   const isGoogleLiveFile = mode === "google" && !item.isFolder && !item.trashed;
   const googleEmbedUrl = isGoogleLiveFile
     ? `https://drive.google.com/file/d/${item.id}/preview`
+    : null;
+  const gifSrc = isGif
+    ? item.previewContent?.startsWith("data:")
+      ? item.previewContent
+      : isGoogleLiveFile
+        ? `/api/drive/files/${encodeURIComponent(item.id)}/download?inline=1`
+        : item.thumbnailLink
     : null;
 
   const imageSrc =
@@ -141,6 +151,36 @@ export function FilePreviewDrawer({
                     Hiện tạm tệp này
                   </button>
                 )}
+              </div>
+            ) : gifSrc ? (
+              <div className="relative flex max-h-72 min-h-[180px] w-full items-center justify-center bg-[#18181B]/5">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={gifSrc}
+                  alt={item.name}
+                  className="max-h-72 w-full object-contain"
+                />
+                <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+                  {safeMode && (
+                    <button
+                      type="button"
+                      onClick={() => setRevealedItemId(null)}
+                      className="flex cursor-pointer items-center gap-1 rounded-lg bg-[#18181B]/80 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-[#18181B]"
+                    >
+                      <EyeOff className="h-3 w-3" />
+                      Ẩn lại
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setFullscreenPreview(true)}
+                    title="Xem toàn màn hình"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-[#18181B]/80 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs transition-colors hover:bg-[#18181B]"
+                  >
+                    <Maximize2 className="h-3 w-3" />
+                    Phóng to
+                  </button>
+                </div>
               </div>
             ) : googleEmbedUrl ? (
               <div className="relative h-64 w-full bg-white">
@@ -324,8 +364,8 @@ export function FilePreviewDrawer({
         </div>
       </aside>
 
-      {/* Fullscreen Google Drive Preview Lightbox */}
-      {showFullscreen && googleEmbedUrl && (
+      {/* Fullscreen Preview Lightbox (GIF or Google Drive iframe) */}
+      {showFullscreen && (gifSrc || googleEmbedUrl) && (
         <div
           className="fixed inset-0 z-50 flex flex-col bg-black/80 p-4 backdrop-blur-xs sm:p-6"
           onMouseDown={(e) =>
@@ -358,12 +398,23 @@ export function FilePreviewDrawer({
               </button>
             </div>
           </div>
-          <iframe
-            src={googleEmbedUrl}
-            title={item.name}
-            className="flex-1 rounded-xl border border-white/15 bg-white"
-            allow="autoplay"
-          />
+          {gifSrc ? (
+            <div className="flex flex-1 items-center justify-center overflow-hidden rounded-xl border border-white/15 bg-black/40 p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={gifSrc}
+                alt={item.name}
+                className="max-h-full max-w-full object-contain"
+              />
+            </div>
+          ) : (
+            <iframe
+              src={googleEmbedUrl!}
+              title={item.name}
+              className="flex-1 rounded-xl border border-white/15 bg-white"
+              allow="autoplay"
+            />
+          )}
         </div>
       )}
     </>

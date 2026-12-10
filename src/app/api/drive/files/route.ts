@@ -1,7 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import { after, NextRequest, NextResponse } from "next/server";
+import { getMasterDriveOwnerEmail, requireAdmin } from "@/lib/auth";
+import { getResolvedAiConfig } from "@/lib/ai-config";
+import { syncUploadedFilesToIndex } from "@/lib/ai-search";
 import { driveService } from "@/lib/drive-service";
-import type { DriveView, SortDirection, SortField } from "@/types/drive";
+import { supabaseStore } from "@/lib/supabase-store";
+import type { DriveItem, DriveView, SortDirection, SortField } from "@/types/drive";
 
 export async function GET(request: NextRequest) {
   try {
@@ -60,13 +63,57 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const uploaded = [];
+      const uploaded: DriveItem[] = [];
       for (const file of files) {
         const item = await driveService.uploadFile(file, parentId);
         uploaded.push(item);
       }
 
-      return NextResponse.json({ items: uploaded }, { status: 201 });
+      // Auto-sync newly uploaded file(s) into Supabase pgvector (metadata + chunks + media caption)
+      let autoSyncScheduled = false;
+      if (uploaded.length > 0 && supabaseStore.isConfigured()) {
+        const ownerEmail = await getMasterDriveOwnerEmail();
+        if (ownerEmail) {
+          autoSyncScheduled = true;
+          const runAutoSync = async () => {
+            try {
+              const cfg = await getResolvedAiConfig(ownerEmail);
+              const useVoyageMultimodal = Boolean(
+                cfg.voyageApiKey && /multimodal/i.test(cfg.voyageEmbedModel || "")
+              );
+              const preferVideoThumbnail =
+                useVoyageMultimodal ||
+                cfg.provider === "ollama" ||
+                cfg.provider === "openai";
+              await syncUploadedFilesToIndex(ownerEmail, uploaded, {
+                contentLoader: (item) =>
+                  driveService.readFileContentForAi(item, {
+                    userEmail: ownerEmail,
+                    maxChars: 40_000,
+                  }),
+                mediaLoader: (item) =>
+                  driveService.readMediaForAi(item, {
+                    preferVideoThumbnail,
+                    userEmail: ownerEmail,
+                  }),
+              });
+            } catch (syncErr) {
+              console.warn("[POST /api/drive/files] auto-sync failed:", syncErr);
+            }
+          };
+          try {
+            after(runAutoSync);
+          } catch {
+            // Outside Next.js request scope (e.g. Vitest unit tests)
+            void runAutoSync();
+          }
+        }
+      }
+
+      return NextResponse.json(
+        { items: uploaded, autoSyncScheduled },
+        { status: 201 }
+      );
     }
 
     const body = await request.json();

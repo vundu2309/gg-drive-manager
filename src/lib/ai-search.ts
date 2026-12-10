@@ -57,6 +57,7 @@ function getVietnameseFileTypeLabel(item: DriveItem): string {
   if (item.isFolder) return "Thư mục";
   const m = item.mimeType.toLowerCase();
   const n = item.name.toLowerCase();
+  if (m === "image/gif" || n.endsWith(".gif")) return "Ảnh động GIF";
   if (m.startsWith("image/")) return "Hình ảnh";
   if (m.startsWith("video/")) return "Video";
   if (m === "application/pdf" || n.endsWith(".pdf")) return "Tài liệu PDF";
@@ -1483,6 +1484,62 @@ export async function analyzeAndIndexMediaBatch(
 }
 
 /**
+ * Automatically indexes newly uploaded files into Supabase pgvector (metadata + text chunks + media vision caption).
+ * Designed to run right after POST /api/drive/files via Next.js `after()` without blocking the upload response.
+ */
+export async function syncUploadedFilesToIndex(
+  userEmail: string,
+  uploadedItems: DriveItem[],
+  options: {
+    contentLoader: (item: DriveItem) => Promise<string | null>;
+    mediaLoader: (item: DriveItem) => Promise<LoadedMediaForAi | null>;
+  }
+): Promise<{ indexedMetadata: number; analyzedMedia: number }> {
+  if (!userEmail || uploadedItems.length === 0 || !supabaseStore.isConfigured()) {
+    return { indexedMetadata: 0, analyzedMedia: 0 };
+  }
+
+  let indexedMetadata = 0;
+  let analyzedMedia = 0;
+
+  try {
+    const metaStats = await syncDriveEmbeddingsIndex(
+      userEmail,
+      uploadedItems,
+      Math.max(10, uploadedItems.length),
+      { contentLoader: options.contentLoader }
+    );
+    indexedMetadata = metaStats.newlyIndexed;
+  } catch (err) {
+    console.warn("[syncUploadedFilesToIndex] metadata sync skipped:", err);
+  }
+
+  const mediaItems = uploadedItems.filter((f) => {
+    if (f.isFolder || f.trashed) return false;
+    const m = f.mimeType.toLowerCase();
+    return (
+      (m.startsWith("image/") && m !== "image/svg+xml") || m.startsWith("video/")
+    );
+  });
+
+  if (mediaItems.length > 0) {
+    try {
+      const mediaStats = await analyzeAndIndexMediaBatch(
+        userEmail,
+        mediaItems,
+        options.mediaLoader,
+        Math.min(4, mediaItems.length)
+      );
+      analyzedMedia = mediaStats.analyzedNow;
+    } catch (err) {
+      console.warn("[syncUploadedFilesToIndex] media sync skipped:", err);
+    }
+  }
+
+  return { indexedMetadata, analyzedMedia };
+}
+
+/**
  * Helper for the Tool-Calling Agent: searches Drive using pgvector HNSW (or RAM cosine cache)
  * plus optional deterministic type filter, sort, and exact limit.
  */
@@ -2079,7 +2136,7 @@ export function extractQueryConstraints(query: string): QueryConstraints {
   if (/(?:^|\s)(?:video|mp4|clip|mov|webm)(?:\s|$)/i.test(lower)) {
     typeMatcher = (i) => !i.isFolder && i.mimeType.startsWith("video/");
     typeLabel = "video";
-  } else if (/(?:^|\s)(?:ảnh|anh|hình|hinh|image|images|photo|photos|jpg|jpeg|png|webp)(?:\s|$)/i.test(lower)) {
+  } else if (/(?:^|\s)(?:ảnh|anh|hình|hinh|image|images|photo|photos|jpg|jpeg|png|webp|gif)(?:\s|$)/i.test(lower)) {
     typeMatcher = (i) => !i.isFolder && i.mimeType.startsWith("image/");
     typeLabel = "hình ảnh";
   } else if (/(?:^|\s)pdf(?:\s|$)/i.test(lower)) {
