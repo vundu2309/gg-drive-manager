@@ -248,7 +248,12 @@ export async function POST(request: NextRequest) {
         cfg.openAiBaseUrl && cfg.openAiBaseUrl !== "https://api.openai.com/v1";
       const openai = createOpenAI({
         apiKey: cfg.openAiApiKey,
-        ...(isCustomBase ? { baseURL: cfg.openAiBaseUrl } : {}),
+        ...(isCustomBase
+          ? {
+              baseURL: cfg.openAiBaseUrl,
+              headers: { "ngrok-skip-browser-warning": "true" },
+            }
+          : {}),
       });
       model = isCustomBase
         ? openai.chat(cfg.openAiModel)
@@ -264,10 +269,14 @@ export async function POST(request: NextRequest) {
       activeModelName = cfg.ollamaModel;
     }
 
-    // Local Ollama models (especially 7B / vision / abliterated variants) are unreliable at native JSON tool calling
-    // and often roleplay "Hãy đợi một chút..." instead of emitting tool calls.
-    // Always use deterministic server-side RAG + direct inspection for Ollama so every turn gets real Drive data!
-    const supportsToolCalling = cfg.provider !== "ollama";
+    // Local models (Ollama and custom OpenAI-compatible servers like llama-server / JoyCaption / LM Studio)
+    // are unreliable at native JSON tool calling and often print tool names as plain text.
+    // Always use deterministic server-side RAG + direct inspection for them so every turn gets real Drive data!
+    const isCustomOpenAiEndpoint =
+      cfg.provider === "openai" &&
+      Boolean(cfg.openAiBaseUrl && !/api\.openai\.com/i.test(cfg.openAiBaseUrl));
+    const supportsToolCalling =
+      cfg.provider !== "ollama" && !isCustomOpenAiEndpoint;
 
     // Lazily cached Drive file list for this single agent request
     let cachedDriveFiles: DriveItem[] | null = null;

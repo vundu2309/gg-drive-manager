@@ -103,7 +103,9 @@ async function captionMediaWithAi(
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${cfg.openAiApiKey}`,
+          "ngrok-skip-browser-warning": "true",
         },
+        signal: AbortSignal.timeout(90_000),
         body: JSON.stringify({
           model: cfg.openAiModel,
           max_tokens: maxTokens,
@@ -232,8 +234,10 @@ export async function analyzeAndIndexMediaBatch(
     );
   });
 
+  // Generate rich text captions alongside Voyage Multimodal whenever Ollama or an OpenAI-compatible Vision model (e.g. JoyCaption / llama-server) is active
   const useOllamaVisionCaption = Boolean(
-    cfg.provider === "ollama" && cfg.ollamaBaseUrl && cfg.ollamaModel
+    (cfg.provider === "ollama" && cfg.ollamaBaseUrl && cfg.ollamaModel) ||
+      (cfg.provider === "openai" && cfg.openAiApiKey && cfg.openAiModel)
   );
   const [captionedSet, existingExcerpts] = await Promise.all([
     supabaseStore.getCaptionedFileIds(
