@@ -24,28 +24,35 @@ export function buildMediaCaptionPrompt(
   options?: { detailed?: boolean; question?: string }
 ): string {
   const isDetailed = Boolean(options?.detailed);
-  const bilingualKeywordRule =
-    "(5) End with a line `Keywords (VN/EN): ...` listing 6-10 concise search keywords in both Vietnamese and English. LANGUAGE RULE: Write the description strictly in clear, objective English (never output Chinese/CJK characters unless transcribing exact text visible in the image).";
+  const lengthRule = isDetailed
+    ? "Write a thorough, objective description in clear English (6-9 sentences)"
+    : "Write a concise, objective description in clear English (4-6 sentences) optimized for search indexing";
 
-  const kindPrompt = isDetailed
-    ? media.kind === "video"
-      ? `Inspect this video carefully (visuals, actions, and audio if present) and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, appearance, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, background objects, and visual style, (4) All visible text/logos or notable audio (if any), ${bilingualKeywordRule}`
+  const structuredChecklist = [
+    "(1) Main subjects/objects & count: identify who or what appears, exact count, and key visual attributes.",
+    "(2) General pose, expression & interaction: describe posture, orientation, facial expression, spatial positioning, and observable actions.",
+    "(3) Clothing & props: describe outfits, colors/patterns of attire, and any items held or nearby.",
+    "(4) Setting & composition: describe the indoor/outdoor environment, background elements, framing/camera angle (close-up, medium, wide), and visual style (photo, 3D, illustration, anime, screenshot, meme).",
+    "(5) Dominant colors & lighting: note the primary color palette and lighting quality (natural daylight, warm indoor, studio, neon, low-light, shadows).",
+    "(6) All visible text, captions, watermarks, or logos: transcribe exact readable text if present (skip if none).",
+    "(7) End with a single line `Keywords (VN/EN): ...` containing 8-12 concise, high-recall search keywords in both Vietnamese and English.",
+    "GROUNDING & LANGUAGE RULES: Describe strictly what is directly visible—do not speculate, invent unseen details, or add filler commentary. Write strictly in English (never output Chinese/CJK characters unless transcribing exact visible text).",
+  ].join(" ");
+
+  const mediaPrefix =
+    media.kind === "video"
+      ? "Inspect this video carefully (visuals, movement, and audio if present)."
       : media.kind === "gif-storyboard"
-        ? `This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF. Write a DETAILED, OBJECTIVE description in English of the full animation covering: (1) Main subjects/objects and the complete sequence of movements/actions across the 4 frames, (2) Dominant colors & lighting, (3) Setting, background objects, and style, (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`
+        ? "This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF; describe the full progression of movement across the 4 frames."
         : media.kind === "video-thumbnail"
-          ? `This is a thumbnail frame of a video. Write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, expressions, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style, (4) All visible text/logos (if any), ${bilingualKeywordRule}`
-          : `Inspect this image carefully and write a DETAILED, OBJECTIVE description in English covering: (1) Main subjects/objects, count, appearance, clothing, poses, and specific actions happening, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/anime/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`
-    : media.kind === "video"
-      ? `Inspect this video carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, objects, and style (real/3D/animated), (4) Visible text/logos or notable audio (if any), ${bilingualKeywordRule}`
-      : media.kind === "gif-storyboard"
-        ? `This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF. Write a concise, objective 4-5 sentence description in English for search indexing covering: (1) Main subjects/objects and the sequence of movements/actions from start to finish, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (real/3D/animated/meme), (4) Visible text/captions/logos (if any), ${bilingualKeywordRule}`
-        : media.kind === "video-thumbnail"
-          ? `This is a video thumbnail. Write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, count, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated), (4) All visible text/logos (if any), ${bilingualKeywordRule}`
-          : `Inspect this image carefully and write a concise, objective 4-5 sentence description in English for accurate search indexing: (1) Main subjects/objects, appearance, clothing, poses, and specific actions, (2) Dominant colors & lighting, (3) Setting, surrounding objects, and style (photo/3D/animated/meme), (4) All visible text/captions/logos (if any), ${bilingualKeywordRule}`;
+          ? "This is a representative thumbnail frame extracted from a video."
+          : "Inspect this image carefully.";
+
+  const kindPrompt = `${mediaPrefix} ${lengthRule} covering: ${structuredChecklist}`;
 
   if (options?.question) {
     return isDetailed
-      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ hình ảnh và TRẢ LỜI TRỰC TIẾP, CHI TIẾT, CỤ THỂ câu hỏi của người dùng bằng tiếng Việt tự nhiên (TUYỆT ĐỐI KHÔNG chèn chữ Trung Quốc): "${options.question}"`
+      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ mọi chi tiết nhìn thấy (đối tượng, tư thế tổng quát, trang phục, bối cảnh, ánh sáng, màu sắc, chữ xuất hiện) và TRẢ LỜI TRỰC TIẾP, KHÁCH QUAN, CHI TIẾT câu hỏi của người dùng bằng tiếng Việt tự nhiên (chỉ mô tả những gì thực sự thấy, TUYỆT ĐỐI KHÔNG bịa thêm hay chèn chữ Trung Quốc): "${options.question}"`
       : `File name: "${item.name}". ${kindPrompt}\nUser question (answer clearly): ${options.question}`;
   }
   return `File name: "${item.name}". ${kindPrompt}`;
