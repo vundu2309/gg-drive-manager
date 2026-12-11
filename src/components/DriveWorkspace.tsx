@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   ArrowDownUp,
+  Check,
   ChevronRight,
   Clock,
   Download,
@@ -56,6 +57,16 @@ import {
   RenameModal,
 } from "@/components/ActionModals";
 import { extractClipboardImageFiles } from "@/lib/clipboard-image";
+import {
+  canDropIntoFolder,
+  computeRangeSelection,
+  DRIVE_ITEMS_DND_MIME,
+  getEffectiveDragIds,
+  hasExternalFileDrag,
+  hasInternalDriveDrag,
+  parseDraggedIds,
+  serializeDraggedIds,
+} from "@/lib/drag-drop";
 import { formatBytes, formatRelativeDate, getFileKindLabel } from "@/lib/format";
 import type {
   BreadcrumbItem,
@@ -177,6 +188,17 @@ export function DriveWorkspace() {
     id: number;
     text: string;
   } | null>(null);
+  const [aiAttachedFiles, setAiAttachedFiles] = useState<{
+    id: number;
+    files: DriveItem[];
+  } | null>(null);
+
+  // Multi-select & internal Drag-and-Drop state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const lastSelectedIdRef = useRef<string | null>(null);
+  const [draggingItemIds, setDraggingItemIds] = useState<string[]>([]);
+  const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null>(null);
+  const [aiBtnDropHover, setAiBtnDropHover] = useState(false);
 
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -508,6 +530,8 @@ export function DriveWorkspace() {
     setFolderId("root");
     setSearchQuery("");
     setTypeFilter("all");
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
     if (rightPane === "preview") {
       setRightPane("none");
       setSelectedItem(null);
@@ -520,6 +544,8 @@ export function DriveWorkspace() {
     setFolderId(id);
     setSearchQuery("");
     setTypeFilter("all");
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
     if (rightPane === "preview") {
       setRightPane("none");
       setSelectedItem(null);
@@ -894,16 +920,230 @@ export function DriveWorkspace() {
     }
   }
 
-  // Drag & Drop handlers
-  function onDragEnter(e: React.DragEvent) {
-    e.preventDefault();
-    dragDepthRef.current++;
-    if (e.dataTransfer.types.includes("Files")) {
-      setIsDraggingOver(true);
+  // Clear multi-select when pressing Escape
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape" && selectedIds.size > 0) {
+        setSelectedIds(new Set());
+        lastSelectedIdRef.current = null;
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedIds.size]);
+
+  const orderedVisibleIds = useMemo(
+    () => [
+      ...filteredItems.filter((i) => i.isFolder).map((i) => i.id),
+      ...filteredItems.filter((i) => !i.isFolder).map((i) => i.id),
+    ],
+    [filteredItems]
+  );
+
+  function toggleSelectItem(id: string, shiftKey = false) {
+    if (shiftKey && lastSelectedIdRef.current) {
+      const range = computeRangeSelection(
+        orderedVisibleIds,
+        lastSelectedIdRef.current,
+        id
+      );
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const rId of range) next.add(rId);
+        return next;
+      });
+      return;
+    }
+    lastSelectedIdRef.current = id;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function handleItemInteractiveClick(
+    item: DriveItem,
+    e: React.MouseEvent,
+    onDefaultOpen: () => void
+  ) {
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+      e.preventDefault();
+      toggleSelectItem(item.id, e.shiftKey);
+      return;
+    }
+    onDefaultOpen();
+  }
+
+  async function handleBulkMove(
+    ids: string[],
+    targetFolderId: string,
+    targetLabel?: string
+  ) {
+    const validIds = ids.filter((id) =>
+      canDropIntoFolder([id], targetFolderId, folderId)
+    );
+    if (validIds.length === 0) return;
+
+    const taskId = startTask(
+      `Di chuyển ${validIds.length} mục`,
+      targetLabel ? `Đang chuyển vào "${targetLabel}"...` : "Đang cập nhật vị trí...",
+      20
+    );
+    try {
+      let moved = 0;
+      for (const id of validIds) {
+        const res = await fetch(`/api/drive/files/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ targetFolderId }),
+        });
+        if (res.ok) moved++;
+        updateTask(taskId, {
+          progress: Math.round(20 + (moved / validIds.length) * 75),
+        });
+      }
+      if (moved === 0) throw new Error("Không thể di chuyển tệp.");
+      finishTask(taskId, `Đã di chuyển ${moved} mục`);
+      pushToast(
+        targetLabel
+          ? `Đã di chuyển ${moved} mục vào "${targetLabel}"`
+          : `Đã di chuyển ${moved} mục`
+      );
+      setSelectedIds(new Set());
+      fetchFiles();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Di chuyển thất bại";
+      failTask(taskId, msg);
+      pushToast(msg, "error");
     }
   }
 
+  async function handleBulkStar(ids: string[]) {
+    const validIds = ids.filter((id) => {
+      const item = items.find((i) => i.id === id);
+      return !item || !item.trashed;
+    });
+    if (validIds.length === 0) return;
+
+    const taskId = startTask(`Gắn sao ${validIds.length} mục`, "Đang cập nhật...", 25);
+    try {
+      let updated = 0;
+      await Promise.all(
+        validIds.map(async (id) => {
+          const res = await fetch(`/api/drive/files/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ starred: true }),
+          });
+          if (res.ok) updated++;
+        })
+      );
+      if (updated === 0) throw new Error("Không thể gắn sao.");
+      finishTask(taskId, `Đã gắn sao ${updated} mục`);
+      pushToast(`Đã gắn sao ${updated} mục`);
+      setSelectedIds(new Set());
+      fetchFiles();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gắn sao thất bại";
+      failTask(taskId, msg);
+      pushToast(msg, "error");
+    }
+  }
+
+  async function handleBulkTrash(ids: string[]) {
+    const validIds = ids.filter((id) => {
+      const item = items.find((i) => i.id === id);
+      return !item || !item.trashed;
+    });
+    if (validIds.length === 0) return;
+
+    const taskId = startTask(
+      `Chuyển ${validIds.length} mục vào thùng rác`,
+      "Đang xử lý...",
+      25
+    );
+    try {
+      let trashed = 0;
+      await Promise.all(
+        validIds.map(async (id) => {
+          const res = await fetch(`/api/drive/files/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ trashed: true }),
+          });
+          if (res.ok) trashed++;
+        })
+      );
+      if (trashed === 0) throw new Error("Không thể chuyển vào thùng rác.");
+      finishTask(taskId, `Đã chuyển ${trashed} mục vào thùng rác`);
+      pushToast(`Đã chuyển ${trashed} mục vào thùng rác`);
+      if (selectedItem && validIds.includes(selectedItem.id)) {
+        setSelectedItem(null);
+        setRightPane("none");
+      }
+      setSelectedIds(new Set());
+      fetchFiles();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Xóa thất bại";
+      failTask(taskId, msg);
+      pushToast(msg, "error");
+    }
+  }
+
+  function handleAttachItemsToAi(ids: string[]) {
+    const matched = items.filter((i) => ids.includes(i.id) && !i.isFolder);
+    if (matched.length === 0) {
+      pushToast("Chỉ có thể kéo thả tệp (không phải thư mục) vào Trợ lý AI.");
+      return;
+    }
+    setRightPane("ai");
+    setAiAttachedFiles({ id: Date.now(), files: matched.slice(0, 5) });
+    setSelectedIds(new Set());
+    pushToast(`Đã đính kèm ${Math.min(matched.length, 5)} tệp vào Trợ lý AI`);
+  }
+
+  function handleDropToSidebarView(
+    view: "my-drive" | "starred" | "trash",
+    ids: string[]
+  ) {
+    setDraggingItemIds([]);
+    setDropTargetFolderId(null);
+    if (ids.length === 0) return;
+    if (view === "my-drive") {
+      void handleBulkMove(ids, "root", "Drive của tôi");
+    } else if (view === "starred") {
+      void handleBulkStar(ids);
+    } else if (view === "trash") {
+      void handleBulkTrash(ids);
+    }
+  }
+
+  function handleItemDragStart(item: DriveItem, e: React.DragEvent) {
+    const ids = getEffectiveDragIds(item.id, selectedIds);
+    e.dataTransfer.setData(DRIVE_ITEMS_DND_MIME, serializeDraggedIds(ids));
+    e.dataTransfer.setData("text/plain", item.name);
+    e.dataTransfer.effectAllowed = "copyMove";
+    setDraggingItemIds(ids);
+  }
+
+  function handleItemDragEnd() {
+    setDraggingItemIds([]);
+    setDropTargetFolderId(null);
+    setAiBtnDropHover(false);
+  }
+
+  // External OS Drag & Drop upload handlers (ignores internal Drive item drags)
+  function onDragEnter(e: React.DragEvent) {
+    if (!hasExternalFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current++;
+    setIsDraggingOver(true);
+  }
+
   function onDragLeave(e: React.DragEvent) {
+    if (!hasExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current--;
     if (dragDepthRef.current <= 0) {
@@ -913,6 +1153,7 @@ export function DriveWorkspace() {
   }
 
   function onDrop(e: React.DragEvent) {
+    if (!hasExternalFileDrag(e.dataTransfer)) return;
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDraggingOver(false);
@@ -960,6 +1201,8 @@ export function DriveWorkspace() {
           onOpenAdminModal={() => setAdminModalOpen(true)}
           onConnectGoogle={handleConnectGoogle}
           onDisconnectGoogle={handleDisconnectGoogle}
+          isDraggingDriveItems={draggingItemIds.length > 0}
+          onDropToSidebarView={handleDropToSidebarView}
           quota={quota}
           session={session}
           uploading={uploading}
@@ -1103,18 +1346,40 @@ export function DriveWorkspace() {
               onClick={() =>
                 setRightPane((prev) => (prev === "ai" ? "none" : "ai"))
               }
-              className={`hidden cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] md:flex ${
-                rightPane === "ai"
-                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                  : "border-[#E7E6E2] bg-white text-[#18181B] hover:bg-zinc-50"
+              onDragOver={(e) => {
+                if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = "copy";
+                if (!aiBtnDropHover) setAiBtnDropHover(true);
+              }}
+              onDragLeave={() => setAiBtnDropHover(false)}
+              onDrop={(e) => {
+                if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setAiBtnDropHover(false);
+                const ids = parseDraggedIds(
+                  e.dataTransfer.getData(DRIVE_ITEMS_DND_MIME)
+                );
+                if (ids.length > 0) handleAttachItemsToAi(ids);
+              }}
+              className={`hidden cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-150 active:scale-[0.97] md:flex ${
+                aiBtnDropHover
+                  ? "border-indigo-500 bg-indigo-100 text-indigo-800 ring-2 ring-indigo-500"
+                  : rightPane === "ai"
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                    : "border-[#E7E6E2] bg-white text-[#18181B] hover:bg-zinc-50"
               }`}
             >
               <Sparkles
                 className={`h-3.5 w-3.5 ${
-                  rightPane === "ai" ? "text-indigo-600" : "text-indigo-500"
+                  rightPane === "ai" || aiBtnDropHover
+                    ? "text-indigo-600"
+                    : "text-indigo-500"
                 }`}
               />
-              <span>Trợ lý AI</span>
+              <span>{aiBtnDropHover ? "Thả để hỏi AI" : "Trợ lý AI"}</span>
               {aiMessageCount > 0 && (
                 <span className="rounded-full bg-indigo-600 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-white">
                   {aiMessageCount}
@@ -1222,10 +1487,49 @@ export function DriveWorkspace() {
                       <button
                         type="button"
                         onClick={() => handleOpenFolder(crumb.id)}
-                        className={`max-w-[160px] truncate rounded-md px-1.5 py-0.5 transition-[background-color,color] duration-150 sm:max-w-none ${
-                          isLast
-                            ? "font-semibold text-[#18181B]"
-                            : "cursor-pointer font-medium text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                        onDragOver={(e) => {
+                          if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                          if (
+                            !canDropIntoFolder(
+                              draggingItemIds,
+                              crumb.id,
+                              folderId
+                            )
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = "move";
+                          if (dropTargetFolderId !== crumb.id) {
+                            setDropTargetFolderId(crumb.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dropTargetFolderId === crumb.id) {
+                            setDropTargetFolderId(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDropTargetFolderId(null);
+                          const ids = parseDraggedIds(
+                            e.dataTransfer.getData(DRIVE_ITEMS_DND_MIME)
+                          );
+                          if (
+                            canDropIntoFolder(ids, crumb.id, folderId)
+                          ) {
+                            void handleBulkMove(ids, crumb.id, crumb.name);
+                          }
+                        }}
+                        className={`max-w-[160px] truncate rounded-md px-1.5 py-0.5 transition-[background-color,color,box-shadow] duration-150 sm:max-w-none ${
+                          dropTargetFolderId === crumb.id
+                            ? "bg-blue-100 font-semibold text-blue-700 ring-2 ring-[#2563EB]"
+                            : isLast
+                              ? "font-semibold text-[#18181B]"
+                              : "cursor-pointer font-medium text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
                         }`}
                       >
                         {crumb.name}
@@ -1373,6 +1677,64 @@ export function DriveWorkspace() {
               </div>
             ) : layoutMode === "grid" ? (
               <div className="space-y-6">
+                {/* Multi-select Bulk Action Bar */}
+                {selectedIds.size > 0 && (
+                  <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/95 px-3.5 py-2 text-[12.5px] text-blue-950 shadow-sm backdrop-blur-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2563EB] px-1.5 font-mono text-[11px] font-semibold text-white">
+                        {selectedIds.size}
+                      </span>
+                      <span className="font-medium">
+                        Đã chọn {selectedIds.size} mục · kéo bất kỳ mục nào để di chuyển hàng loạt
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIds(new Set(orderedVisibleIds))}
+                        className="cursor-pointer rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-blue-800 hover:bg-blue-100/60"
+                      >
+                        Chọn tất cả
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAttachItemsToAi(Array.from(selectedIds))}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-indigo-700"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Hỏi AI</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkStar(Array.from(selectedIds))}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-amber-700 hover:bg-amber-50"
+                      >
+                        <Star className="h-3.5 w-3.5" />
+                        <span>Gắn sao</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkTrash(Array.from(selectedIds))}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[12px] font-medium text-rose-700 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Xóa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedIds(new Set());
+                          lastSelectedIdRef.current = null;
+                        }}
+                        aria-label="Bỏ chọn"
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-blue-700 hover:bg-blue-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Folders Section — single click opens immediately */}
                 {folders.length > 0 && (
                   <section>
@@ -1386,15 +1748,76 @@ export function DriveWorkspace() {
                           : "lg:grid-cols-3 xl:grid-cols-4"
                       }`}
                     >
-                      {folders.map((folder) => (
+                      {folders.map((folder) => {
+                        const isChecked = selectedIds.has(folder.id);
+                        const isBeingDragged = draggingItemIds.includes(folder.id);
+                        const isDropTarget = dropTargetFolderId === folder.id;
+                        return (
                         <div
                           key={folder.id}
-                          onClick={() => handleOpenFolder(folder.id)}
-                          className={`group relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border border-[#E7E6E2] bg-white px-3.5 py-3 transition-[border-color,background-color] duration-150 hover:border-zinc-300 hover:bg-[#FAF9F7] ${
+                          draggable={!folder.trashed}
+                          onDragStart={(e) => handleItemDragStart(folder, e)}
+                          onDragEnd={handleItemDragEnd}
+                          onDragOver={(e) => {
+                            if (folder.trashed || !hasInternalDriveDrag(e.dataTransfer)) return;
+                            if (!canDropIntoFolder(draggingItemIds, folder.id, folderId)) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.dataTransfer.dropEffect = "move";
+                            if (dropTargetFolderId !== folder.id) {
+                              setDropTargetFolderId(folder.id);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetFolderId === folder.id) {
+                              setDropTargetFolderId(null);
+                            }
+                          }}
+                          onDrop={(e) => {
+                            if (folder.trashed || !hasInternalDriveDrag(e.dataTransfer)) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDropTargetFolderId(null);
+                            const ids = parseDraggedIds(
+                              e.dataTransfer.getData(DRIVE_ITEMS_DND_MIME)
+                            );
+                            if (canDropIntoFolder(ids, folder.id, folderId)) {
+                              void handleBulkMove(ids, folder.id, folder.name);
+                            }
+                          }}
+                          onClick={(e) =>
+                            handleItemInteractiveClick(folder, e, () =>
+                              handleOpenFolder(folder.id)
+                            )
+                          }
+                          className={`group relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border px-3.5 py-3 transition-[border-color,background-color,box-shadow,opacity,transform] duration-150 ${
                             openMenuId === folder.id ? "z-20" : ""
+                          } ${isBeingDragged ? "opacity-50 scale-[0.98]" : ""} ${
+                            isDropTarget
+                              ? "border-[#2563EB] bg-blue-50/80 ring-2 ring-[#2563EB]"
+                              : isChecked
+                                ? "border-[#2563EB] bg-blue-50/35 ring-2 ring-blue-500/20"
+                                : "border-[#E7E6E2] bg-white hover:border-zinc-300 hover:bg-[#FAF9F7]"
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
+                            <button
+                              type="button"
+                              aria-label={`Chọn ${folder.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSelectItem(folder.id, e.shiftKey);
+                              }}
+                              className={`flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center rounded border transition-opacity ${
+                                isChecked
+                                  ? "border-[#2563EB] bg-[#2563EB] text-white opacity-100"
+                                  : selectedIds.size > 0
+                                    ? "border-zinc-300 bg-white opacity-100 hover:border-[#2563EB]"
+                                    : "border-zinc-300 bg-white opacity-0 group-hover:opacity-100 hover:border-[#2563EB]"
+                              }`}
+                            >
+                              {isChecked && <Check className="h-3 w-3" />}
+                            </button>
                             <FileIcon item={folder} size="sm" />
                             <div className="min-w-0">
                               <div className="truncate text-[13.5px] font-medium text-[#18181B]">
@@ -1432,7 +1855,8 @@ export function DriveWorkspace() {
                             />
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </section>
                 )}
@@ -1454,6 +1878,8 @@ export function DriveWorkspace() {
                         const isSelected =
                           rightPane === "preview" &&
                           selectedItem?.id === file.id;
+                        const isChecked = selectedIds.has(file.id);
+                        const isBeingDragged = draggingItemIds.includes(file.id);
                         const imagePreview =
                           file.mimeType.startsWith("image/") &&
                           file.previewContent?.startsWith("data:")
@@ -1463,17 +1889,41 @@ export function DriveWorkspace() {
                         return (
                           <div
                             key={file.id}
-                            onClick={() => handleSelectFile(file, false)}
-                            className={`group relative flex cursor-pointer flex-col rounded-xl border transition-[border-color,background-color] duration-150 ${
+                            draggable={!file.trashed}
+                            onDragStart={(e) => handleItemDragStart(file, e)}
+                            onDragEnd={handleItemDragEnd}
+                            onClick={(e) =>
+                              handleItemInteractiveClick(file, e, () =>
+                                handleSelectFile(file, false)
+                              )
+                            }
+                            className={`group relative flex cursor-pointer flex-col rounded-xl border transition-[border-color,background-color,box-shadow,opacity,transform] duration-150 ${
                               openMenuId === file.id ? "z-20" : ""
-                            } ${
-                              isSelected
-                                ? "border-[#2563EB] bg-blue-50/25 ring-2 ring-blue-500/15"
+                            } ${isBeingDragged ? "opacity-50 scale-[0.98]" : ""} ${
+                              isChecked || isSelected
+                                ? "border-[#2563EB] bg-blue-50/25 ring-2 ring-blue-500/20"
                                 : "border-[#E7E6E2] bg-white hover:border-zinc-300 hover:bg-[#FAF9F7]/50"
                             }`}
                           >
                             {/* Preview Thumbnail Area */}
                             <div className="relative flex h-24 items-center justify-center overflow-hidden rounded-t-[11px] border-b border-[#F2F1ED] bg-[#FAF9F7] sm:h-32">
+                              <button
+                                type="button"
+                                aria-label={`Chọn ${file.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSelectItem(file.id, e.shiftKey);
+                                }}
+                                className={`absolute right-2.5 top-2.5 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-md border shadow-xs transition-opacity ${
+                                  isChecked
+                                    ? "border-[#2563EB] bg-[#2563EB] text-white opacity-100"
+                                    : selectedIds.size > 0
+                                      ? "border-zinc-300 bg-white/95 opacity-100 hover:border-[#2563EB]"
+                                      : "border-zinc-300 bg-white/95 opacity-0 group-hover:opacity-100 hover:border-[#2563EB]"
+                                }`}
+                              >
+                                {isChecked && <Check className="h-3.5 w-3.5" />}
+                              </button>
                               {safeMode ? (
                                 <div className="flex flex-col items-center gap-1.5">
                                   <FileIcon item={file} size="md" />
@@ -1566,6 +2016,63 @@ export function DriveWorkspace() {
               </div>
             ) : (
               /* List Table View */
+              <div className="space-y-3">
+                {selectedIds.size > 0 && (
+                  <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/95 px-3.5 py-2 text-[12.5px] text-blue-950 shadow-sm backdrop-blur-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2563EB] px-1.5 font-mono text-[11px] font-semibold text-white">
+                        {selectedIds.size}
+                      </span>
+                      <span className="font-medium">
+                        Đã chọn {selectedIds.size} mục · kéo bất kỳ mục nào để di chuyển hàng loạt
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedIds(new Set(orderedVisibleIds))}
+                        className="cursor-pointer rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-blue-800 hover:bg-blue-100/60"
+                      >
+                        Chọn tất cả
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAttachItemsToAi(Array.from(selectedIds))}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-indigo-700"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Hỏi AI</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkStar(Array.from(selectedIds))}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-amber-700 hover:bg-amber-50"
+                      >
+                        <Star className="h-3.5 w-3.5" />
+                        <span>Gắn sao</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkTrash(Array.from(selectedIds))}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[12px] font-medium text-rose-700 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Xóa</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedIds(new Set());
+                          lastSelectedIdRef.current = null;
+                        }}
+                        aria-label="Bỏ chọn"
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-blue-700 hover:bg-blue-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               <div className="overflow-hidden rounded-xl border border-[#E7E6E2]">
                 <table className="w-full border-collapse text-left">
                   <thead>
@@ -1606,16 +2113,99 @@ export function DriveWorkspace() {
                       const isSelected =
                         rightPane === "preview" &&
                         selectedItem?.id === item.id;
+                      const isChecked = selectedIds.has(item.id);
+                      const isBeingDragged = draggingItemIds.includes(item.id);
+                      const isDropTarget =
+                        item.isFolder && dropTargetFolderId === item.id;
                       return (
                         <tr
                           key={item.id}
-                          onClick={() => handleSelectFile(item, false)}
-                          className={`cursor-pointer transition-colors duration-100 ${
-                            isSelected ? "bg-blue-50/50" : "hover:bg-[#FAF9F7]"
+                          draggable={!item.trashed}
+                          onDragStart={(e) => handleItemDragStart(item, e)}
+                          onDragEnd={handleItemDragEnd}
+                          onDragOver={
+                            item.isFolder && !item.trashed
+                              ? (e) => {
+                                  if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                                  if (
+                                    !canDropIntoFolder(
+                                      draggingItemIds,
+                                      item.id,
+                                      folderId
+                                    )
+                                  ) {
+                                    return;
+                                  }
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  e.dataTransfer.dropEffect = "move";
+                                  if (dropTargetFolderId !== item.id) {
+                                    setDropTargetFolderId(item.id);
+                                  }
+                                }
+                              : undefined
+                          }
+                          onDragLeave={
+                            item.isFolder
+                              ? () => {
+                                  if (dropTargetFolderId === item.id) {
+                                    setDropTargetFolderId(null);
+                                  }
+                                }
+                              : undefined
+                          }
+                          onDrop={
+                            item.isFolder && !item.trashed
+                              ? (e) => {
+                                  if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setDropTargetFolderId(null);
+                                  const ids = parseDraggedIds(
+                                    e.dataTransfer.getData(DRIVE_ITEMS_DND_MIME)
+                                  );
+                                  if (
+                                    canDropIntoFolder(ids, item.id, folderId)
+                                  ) {
+                                    void handleBulkMove(ids, item.id, item.name);
+                                  }
+                                }
+                              : undefined
+                          }
+                          onClick={(e) =>
+                            handleItemInteractiveClick(item, e, () =>
+                              handleSelectFile(item, false)
+                            )
+                          }
+                          className={`group cursor-pointer transition-colors duration-100 ${
+                            isBeingDragged ? "opacity-50" : ""
+                          } ${
+                            isDropTarget
+                              ? "bg-blue-100/80 ring-2 ring-inset ring-[#2563EB]"
+                              : isChecked || isSelected
+                                ? "bg-blue-50/55"
+                                : "hover:bg-[#FAF9F7]"
                           }`}
                         >
                           <td className="px-4 py-2.5">
                             <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                aria-label={`Chọn ${item.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSelectItem(item.id, e.shiftKey);
+                                }}
+                                className={`flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center rounded border transition-opacity ${
+                                  isChecked
+                                    ? "border-[#2563EB] bg-[#2563EB] text-white opacity-100"
+                                    : selectedIds.size > 0
+                                      ? "border-zinc-300 bg-white opacity-100 hover:border-[#2563EB]"
+                                      : "border-zinc-300 bg-white opacity-0 group-hover:opacity-100 hover:border-[#2563EB]"
+                                }`}
+                              >
+                                {isChecked && <Check className="h-3 w-3" />}
+                              </button>
                               <FileIcon item={item} size="sm" />
                               <span className="truncate font-medium text-[#18181B]">
                                 {item.name}
@@ -1662,6 +2252,7 @@ export function DriveWorkspace() {
                   </tbody>
                 </table>
               </div>
+              </div>
             )}
           </div>
 
@@ -1691,6 +2282,8 @@ export function DriveWorkspace() {
               onClearHistory={handleClearAiHistory}
               onMessageCountChange={setAiMessageCount}
               onUploadPastedFiles={handleUploadFiles}
+              externalAttachedFiles={aiAttachedFiles}
+              onDropDriveItemIds={handleAttachItemsToAi}
             />
             {rightPane === "preview" && (
               <FilePreviewDrawer

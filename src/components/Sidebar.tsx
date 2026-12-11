@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import {
   Clock,
   Cloud,
@@ -13,8 +14,15 @@ import {
   Upload,
   Users,
 } from "lucide-react";
+import {
+  DRIVE_ITEMS_DND_MIME,
+  hasInternalDriveDrag,
+  parseDraggedIds,
+} from "@/lib/drag-drop";
 import { formatBytes } from "@/lib/format";
 import type { DriveSessionInfo, DriveView, StorageQuota } from "@/types/drive";
+
+type SidebarDropView = "my-drive" | "starred" | "trash";
 
 interface SidebarProps {
   activeView: DriveView;
@@ -25,6 +33,8 @@ interface SidebarProps {
   onOpenAdminModal?: () => void;
   onConnectGoogle: () => void;
   onDisconnectGoogle: () => void;
+  isDraggingDriveItems?: boolean;
+  onDropToSidebarView?: (view: SidebarDropView, itemIds: string[]) => void;
   quota: StorageQuota | null;
   session: DriveSessionInfo | null;
   uploading: boolean;
@@ -51,10 +61,13 @@ export function Sidebar({
   onOpenAdminModal,
   onConnectGoogle,
   onDisconnectGoogle,
+  isDraggingDriveItems = false,
+  onDropToSidebarView,
   quota,
   session,
   uploading,
 }: SidebarProps) {
+  const [dragOverView, setDragOverView] = useState<SidebarDropView | null>(null);
   const isAdmin = session?.user?.role === "admin";
   const driveConnected = Boolean(session?.driveConnected);
   const usagePct =
@@ -106,23 +119,92 @@ export function Sidebar({
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
+          const isDropTarget =
+            item.id === "my-drive" || item.id === "starred" || item.id === "trash";
+          const dropView = isDropTarget ? (item.id as SidebarDropView) : null;
+          const isHoveredDrop = dropView !== null && dragOverView === dropView;
+
+          const dropHighlightClass = isHoveredDrop
+            ? dropView === "trash"
+              ? "bg-rose-50 text-rose-700 ring-2 ring-rose-500"
+              : dropView === "starred"
+                ? "bg-amber-50 text-amber-800 ring-2 ring-amber-400"
+                : "bg-blue-50 text-blue-700 ring-2 ring-[#2563EB]"
+            : isDraggingDriveItems && dropView
+              ? "border border-dashed border-zinc-300/90 text-[#52525B]"
+              : active
+                ? "bg-white text-[#18181B] ring-1 ring-[#E7E6E2]"
+                : "text-[#52525B] hover:bg-black/[0.04] hover:text-[#18181B]";
+
+          const dropHint =
+            dropView === "trash"
+              ? "Xóa"
+              : dropView === "starred"
+                ? "Gắn sao"
+                : "Thư mục gốc";
+
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-[background-color,color] duration-150 ${
-                active
-                  ? "bg-white text-[#18181B] ring-1 ring-[#E7E6E2]"
-                  : "text-[#52525B] hover:bg-black/[0.04] hover:text-[#18181B]"
-              }`}
+              onDragOver={
+                dropView
+                  ? (e) => {
+                      if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverView !== dropView) setDragOverView(dropView);
+                    }
+                  : undefined
+              }
+              onDragLeave={
+                dropView
+                  ? () => {
+                      if (dragOverView === dropView) setDragOverView(null);
+                    }
+                  : undefined
+              }
+              onDrop={
+                dropView
+                  ? (e) => {
+                      if (!hasInternalDriveDrag(e.dataTransfer)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDragOverView(null);
+                      const ids = parseDraggedIds(
+                        e.dataTransfer.getData(DRIVE_ITEMS_DND_MIME)
+                      );
+                      if (ids.length > 0) {
+                        onDropToSidebarView?.(dropView, ids);
+                      }
+                    }
+                  : undefined
+              }
+              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13.5px] font-medium transition-[background-color,color,box-shadow] duration-150 ${dropHighlightClass}`}
             >
-              <Icon
-                className={`h-4 w-4 ${
-                  active ? "text-[#2563EB]" : "text-[#71717A]"
-                }`}
-              />
-              <span>{item.label}</span>
+              <span className="flex min-w-0 items-center gap-2.5">
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    isHoveredDrop
+                      ? dropView === "trash"
+                        ? "text-rose-600"
+                        : dropView === "starred"
+                          ? "text-amber-500"
+                          : "text-[#2563EB]"
+                      : active
+                        ? "text-[#2563EB]"
+                        : "text-[#71717A]"
+                  }`}
+                />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {isHoveredDrop && (
+                <span className="shrink-0 rounded-md bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold">
+                  {dropHint}
+                </span>
+              )}
             </button>
           );
         })}

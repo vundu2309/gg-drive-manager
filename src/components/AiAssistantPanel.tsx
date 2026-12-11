@@ -28,6 +28,11 @@ import {
 import { FileIcon } from "@/components/FileIcon";
 import { extractClipboardImageFiles } from "@/lib/clipboard-image";
 import { formatBytes, formatRelativeDate } from "@/lib/format";
+import {
+  DRIVE_ITEMS_DND_MIME,
+  hasInternalDriveDrag,
+  parseDraggedIds,
+} from "@/lib/drag-drop";
 import type {
   AiConfigPublic,
   AiSearchResponse,
@@ -55,6 +60,8 @@ interface AiAssistantPanelProps {
   onClearHistory?: () => void | Promise<void>;
   onMessageCountChange?: (count: number) => void;
   onUploadPastedFiles?: (files: File[]) => Promise<DriveItem[]>;
+  externalAttachedFiles?: { id: number; files: DriveItem[] } | null;
+  onDropDriveItemIds?: (ids: string[]) => void;
 }
 
 function buildDynamicPrompts(
@@ -246,9 +253,14 @@ export function AiAssistantPanel({
   onClearHistory,
   onMessageCountChange,
   onUploadPastedFiles,
+  externalAttachedFiles,
+  onDropDriveItemIds,
 }: AiAssistantPanelProps) {
   const [input, setInput] = useState("");
   const [uploadingPasted, setUploadingPasted] = useState(false);
+  const [isDragOverDrive, setIsDragOverDrive] = useState(false);
+  const aiDragDepthRef = useRef(0);
+  const lastAttachedIdRef = useRef<number>(0);
   const [syncingAi, setSyncingAi] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
@@ -311,6 +323,36 @@ export function AiAssistantPanel({
       sendMessage({ text: externalQuery.text.trim() });
     }
   }, [externalQuery, sendMessage]);
+
+  // Accept Drive files dropped onto AI panel or sent from multi-select "Hỏi AI"
+  useEffect(() => {
+    if (
+      externalAttachedFiles &&
+      externalAttachedFiles.id !== lastAttachedIdRef.current &&
+      externalAttachedFiles.files.length > 0
+    ) {
+      lastAttachedIdRef.current = externalAttachedFiles.id;
+      setReplyTargets((prev) => {
+        const next = [...prev];
+        for (const f of externalAttachedFiles.files) {
+          const already = next.some(
+            (t) => t.kind === "file" && t.fileId === f.id
+          );
+          if (already) continue;
+          const fileCount = next.filter((t) => t.kind === "file").length;
+          if (fileCount >= 5) break;
+          next.push({
+            kind: "file",
+            fileId: f.id,
+            fileName: f.name,
+            mimeType: f.mimeType,
+          });
+        }
+        return next;
+      });
+      setTimeout(() => inputRef.current?.focus(), 40);
+    }
+  }, [externalAttachedFiles]);
 
   useEffect(() => {
     if (open) {
@@ -601,7 +643,80 @@ export function AiAssistantPanel({
   if (!open) return null;
 
   return (
-    <aside className="animate-drawer-enter flex h-full w-full shrink-0 flex-col bg-white lg:w-[390px] lg:border-l lg:border-[#E7E6E2]">
+    <aside
+      onDragEnter={(e) => {
+        if (!hasInternalDriveDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        aiDragDepthRef.current++;
+        setIsDragOverDrive(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasInternalDriveDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "copy";
+      }}
+      onDragLeave={(e) => {
+        if (!hasInternalDriveDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        aiDragDepthRef.current--;
+        if (aiDragDepthRef.current <= 0) {
+          aiDragDepthRef.current = 0;
+          setIsDragOverDrive(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!hasInternalDriveDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        aiDragDepthRef.current = 0;
+        setIsDragOverDrive(false);
+        const ids = parseDraggedIds(
+          e.dataTransfer.getData(DRIVE_ITEMS_DND_MIME)
+        );
+        if (ids.length === 0) return;
+        if (onDropDriveItemIds) {
+          onDropDriveItemIds(ids);
+        } else {
+          const matched = currentFiles.filter((f) => ids.includes(f.id));
+          if (matched.length > 0) {
+            setReplyTargets((prev) => {
+              const next = [...prev];
+              for (const f of matched) {
+                if (next.some((t) => t.kind === "file" && t.fileId === f.id)) continue;
+                if (next.filter((t) => t.kind === "file").length >= 5) break;
+                next.push({
+                  kind: "file",
+                  fileId: f.id,
+                  fileName: f.name,
+                  mimeType: f.mimeType,
+                });
+              }
+              return next;
+            });
+            setTimeout(() => inputRef.current?.focus(), 40);
+          }
+        }
+      }}
+      className={`animate-drawer-enter relative flex h-full w-full shrink-0 flex-col bg-white transition-[box-shadow] duration-150 lg:w-[390px] lg:border-l lg:border-[#E7E6E2] ${
+        isDragOverDrive ? "ring-2 ring-inset ring-indigo-500" : ""
+      }`}
+    >
+      {isDragOverDrive && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex flex-col items-center justify-center bg-indigo-50/85 p-6 text-center backdrop-blur-[1px]">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-md">
+            <Sparkles className="h-6 w-6" />
+          </div>
+          <p className="mt-3 text-[14px] font-semibold text-indigo-950">
+            Thả tệp vào đây để hỏi AI
+          </p>
+          <p className="mt-1 text-[12px] text-indigo-700">
+            Tệp sẽ được đính kèm vào khung chat để phân tích trực tiếp
+          </p>
+        </div>
+      )}
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[#E7E6E2] px-4 py-3.5">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
