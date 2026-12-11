@@ -307,12 +307,13 @@ export async function POST(request: NextRequest) {
       );
     }
     if (repliedFiles.length > 0) {
+      const replyExcerptCap = repliedFiles.length <= 3 ? 1500 : 400;
       replyPromptParts.push(
         `[TỆP ĐƯỢC NGƯỜI DÙNG CHỌN TRẢ LỜI TRỰC TIẾP]\n${repliedFiles
           .map(
             (f) =>
               `- Tên: ${f.fileName} (fileId: ${f.fileId}, loại: ${f.mimeType})${
-                f.cachedExcerpt ? ` — Mô tả hiện có: ${f.cachedExcerpt.slice(0, 300)}` : ""
+                f.cachedExcerpt ? ` — Mô tả hiện có: ${f.cachedExcerpt.slice(0, replyExcerptCap)}` : ""
               }`
           )
           .join("\n")}\nHãy tập trung trực tiếp vào các tệp trên (nếu cần đọc/cập nhật mô tả thì dùng đúng fileId này).`
@@ -644,13 +645,14 @@ export async function POST(request: NextRequest) {
                       : inferredSort === "smallest"
                         ? "sắp xếp từ NHẸ NHẤT đến nặng nhất"
                         : "sắp xếp theo độ liên quan";
+              const excerptCap = enrichedItems.length <= 3 ? 2000 : 400;
               const lines = enrichedItems.map((f, i) => {
                 const hasRealCaption = Boolean(
                   f.cachedExcerpt &&
                     !f.cachedExcerpt.startsWith("[Voyage Multimodal")
                 );
                 const descPart = hasRealCaption
-                  ? ` — Mô tả riêng của tệp này: ${f.cachedExcerpt!.slice(0, 260)}`
+                  ? ` — Mô tả riêng của tệp này: ${f.cachedExcerpt!.slice(0, excerptCap)}`
                   : ` — Mô tả: (Chưa có mô tả nội dung — KHÔNG tự đoán hay lấy mô tả của tệp khác)`;
                 const timeStr = f.modifiedTime.replace("T", " ").slice(0, 19);
                 return `${i + 1}. ${f.name} (${f.isFolder ? "Thư mục" : f.mimeType}, ${(f.size / (1024 * 1024)).toFixed(2)} MB, thời gian: ${timeStr}, độ khớp: ${f.similarity ?? 0}%)${descPart}`;
@@ -695,11 +697,16 @@ export async function POST(request: NextRequest) {
           : modelMessages;
       if (!preFetchedContextBlock && !replyPromptBlock) return trimmedHistory;
 
+      const isFocusedFileQuery = hadInspectTool || lastToolMatches.length <= 3;
+      const contextDirective = isFocusedFileQuery
+        ? "[LƯU Ý BẮT BUỘC: Trình bày ĐẦY ĐỦ, CHI TIẾT toàn bộ các yếu tố có trong dữ liệu mô tả trên (đối tượng, số lượng, ngoại hình, trang phục, tư thế, bối cảnh, ánh sáng, màu sắc, góc máy, chữ xuất hiện nếu có). KHÔNG rút gọn, KHÔNG lược bỏ chi tiết và KHÔNG bịa thêm ngoài dữ liệu đã cung cấp.]"
+        : "[LƯU Ý BẮT BUỘC: Mỗi tệp ở trên có mô tả riêng biệt. Trình bày đúng mô tả riêng của từng tệp — TUYỆT ĐỐI KHÔNG sao chép hay lặp lại cùng một đoạn mô tả cho nhiều tệp khác nhau!]";
+
       const updated = [...trimmedHistory];
       for (let i = updated.length - 1; i >= 0; i--) {
         const msg = updated[i];
         if (msg.role === "user") {
-          const contextPrefix = `${replyPromptBlock}${preFetchedContextBlock}\n\n[LƯU Ý BẮT BUỘC: Mỗi tệp ở trên có mô tả riêng biệt. CHỈ tóm tắt ĐÚNG mô tả riêng của từng tệp — TUYỆT ĐỐI KHÔNG sao chép hay lặp lại cùng một đoạn mô tả cho nhiều tệp khác nhau!]\n\nCâu hỏi của người dùng:\n`;
+          const contextPrefix = `${replyPromptBlock}${preFetchedContextBlock}\n\n${contextDirective}\n\nCâu hỏi của người dùng:\n`;
           if (typeof msg.content === "string") {
             updated[i] = { ...msg, content: `${contextPrefix}${msg.content}` };
           } else if (Array.isArray(msg.content)) {

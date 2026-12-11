@@ -24,36 +24,30 @@ export function buildMediaCaptionPrompt(
   options?: { detailed?: boolean; question?: string }
 ): string {
   const isDetailed = Boolean(options?.detailed);
-  const lengthRule = isDetailed
-    ? "Write a thorough, objective description in clear English (6-9 sentences)"
-    : "Write a concise, objective description in clear English (4-6 sentences) optimized for search indexing";
 
-  const structuredChecklist = [
-    "(1) Main subjects/objects & count: identify who or what appears, exact count, and key visual attributes.",
-    "(2) General pose, expression & interaction: describe posture, orientation, facial expression, spatial positioning, and observable actions.",
-    "(3) Clothing & props: describe outfits, colors/patterns of attire, and any items held or nearby.",
-    "(4) Setting & composition: describe the indoor/outdoor environment, background elements, framing/camera angle (close-up, medium, wide), and visual style (photo, 3D, illustration, anime, screenshot, meme).",
-    "(5) Dominant colors & lighting: note the primary color palette and lighting quality (natural daylight, warm indoor, studio, neon, low-light, shadows).",
-    "(6) All visible text, captions, watermarks, or logos: transcribe exact readable text if present (skip if none).",
-    "(7) End with a single line `Keywords (VN/EN): ...` containing 8-12 concise, high-recall search keywords in both Vietnamese and English.",
-    "GROUNDING & LANGUAGE RULES: Describe strictly what is directly visible—do not speculate, invent unseen details, or add filler commentary. Write strictly in English (never output Chinese/CJK characters unless transcribing exact visible text).",
-  ].join(" ");
+  // Native JoyCaption-style straightforward English prompt for maximum visual richness & accuracy
+  const lengthDirective = isDetailed
+    ? "Write a very long, thorough, descriptive caption in clear English (around 220-300 words)"
+    : "Write a detailed, straightforward descriptive caption in clear English (around 150-220 words) optimized for search indexing";
+
+  const visualCoverage =
+    "Include every visible detail from foreground to background: Main subjects/objects (exact count, physical appearance, clothing, accessories, general posture, facial expressions, and observable interactions), Setting and surrounding objects (indoor/outdoor environment, furniture, framing, camera angle, depth of field, and visual style such as photograph, 3D, illustration, anime, or screenshot), Dominant colors and lighting (color palette, light source/direction, shadows, textures), and all visible text, captions, signs, or logos (transcribe exact text if present). " +
+    "End with a single line `Keywords (VN/EN): ...` listing 8-12 concise search keywords in both Vietnamese and English. " +
+    "Describe strictly what is directly visible without speculating or adding filler commentary, and write strictly in English (never output Chinese/CJK characters unless transcribing exact visible text).";
 
   const mediaPrefix =
     media.kind === "video"
       ? "Inspect this video carefully (visuals, movement, and audio if present)."
       : media.kind === "gif-storyboard"
-        ? "This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF; describe the full progression of movement across the 4 frames."
+        ? "This image is a 2x2 storyboard of 4 sequential frames (top-left -> top-right -> bottom-left -> bottom-right) extracted evenly from an animated GIF; describe the full progression of movement across all 4 frames."
         : media.kind === "video-thumbnail"
           ? "This is a representative thumbnail frame extracted from a video."
           : "Inspect this image carefully.";
 
-  const kindPrompt = `${mediaPrefix} ${lengthRule} covering: ${structuredChecklist}`;
+  const kindPrompt = `${mediaPrefix} ${lengthDirective}. ${visualCoverage}`;
 
   if (options?.question) {
-    return isDetailed
-      ? `Bạn đang xem trực tiếp tệp "${item.name}". Hãy quan sát thật kỹ mọi chi tiết nhìn thấy (đối tượng, tư thế tổng quát, trang phục, bối cảnh, ánh sáng, màu sắc, chữ xuất hiện) và TRẢ LỜI TRỰC TIẾP, KHÁCH QUAN, CHI TIẾT câu hỏi của người dùng bằng tiếng Việt tự nhiên (chỉ mô tả những gì thực sự thấy, TUYỆT ĐỐI KHÔNG bịa thêm hay chèn chữ Trung Quốc): "${options.question}"`
-      : `File name: "${item.name}". ${kindPrompt}\nUser question (answer clearly): ${options.question}`;
+    return `File name: "${item.name}". ${kindPrompt}\nFocus specifically on answering this user question with full visual detail (in clear, objective English): ${options.question}`;
   }
   return `File name: "${item.name}". ${kindPrompt}`;
 }
@@ -66,7 +60,7 @@ async function captionMediaWithAi(
 ): Promise<string | null> {
   const isDetailed = Boolean(options?.detailed);
   const fullPrompt = buildMediaCaptionPrompt(item, media, options);
-  const maxTokens = isDetailed ? 750 : 500;
+  const maxTokens = isDetailed ? 900 : 650;
 
   try {
     if (cfg.provider === "gemini") {
