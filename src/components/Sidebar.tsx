@@ -5,6 +5,7 @@ import {
   Clock,
   Cloud,
   FolderPlus,
+  FolderUp,
   HardDrive,
   Image as ImageIcon,
   LogOut,
@@ -28,6 +29,7 @@ interface SidebarProps {
   activeView: DriveView;
   onSelectView: (view: DriveView) => void;
   onTriggerUpload: () => void;
+  onTriggerFolderUpload?: () => void;
   onOpenNewFolder: () => void;
   onOpenAiSettings: () => void;
   onOpenAdminModal?: () => void;
@@ -56,6 +58,7 @@ export function Sidebar({
   activeView,
   onSelectView,
   onTriggerUpload,
+  onTriggerFolderUpload,
   onOpenNewFolder,
   onOpenAiSettings,
   onOpenAdminModal,
@@ -112,6 +115,18 @@ export function Sidebar({
         >
           <FolderPlus className="h-4 w-4" />
         </button>
+        {onTriggerFolderUpload && (
+          <button
+            type="button"
+            onClick={onTriggerFolderUpload}
+            disabled={uploading}
+            title="Tải lên nguyên thư mục"
+            aria-label="Tải lên nguyên thư mục"
+            className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-[#E7E6E2] bg-white text-[#18181B] transition-[background-color,border-color,transform] duration-150 hover:border-zinc-300 hover:bg-zinc-50 active:scale-[0.97] disabled:opacity-60"
+          >
+            <FolderUp className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       {/* Navigation */}

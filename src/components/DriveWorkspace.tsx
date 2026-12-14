@@ -13,25 +13,19 @@ import {
   Check,
   ChevronRight,
   Clock,
-  Download,
   EyeOff,
-  FolderInput,
   FolderOpen,
   HardDrive,
   Image as ImageIcon,
   LayoutGrid,
   List,
   Menu,
-  MoreHorizontal,
-  Pencil,
   RefreshCw,
-  RotateCcw,
   Search,
   Shield,
   ShieldCheck,
   Sparkles,
   Star,
-  Trash2,
   Upload,
   UploadCloud,
   X,
@@ -39,6 +33,9 @@ import {
 import { Sidebar } from "@/components/Sidebar";
 import { FileIcon } from "@/components/FileIcon";
 import { FilePreviewDrawer } from "@/components/FilePreviewDrawer";
+import { ItemActionMenu } from "@/components/ItemActionMenu";
+import { SelectionActionBar } from "@/components/SelectionActionBar";
+import { ToastStack, type ToastMessage } from "@/components/ToastStack";
 import {
   AiAssistantPanel,
   type AiChatTurn,
@@ -77,12 +74,6 @@ import type {
   SortField,
   StorageQuota,
 } from "@/types/drive";
-
-interface ToastMessage {
-  id: number;
-  text: string;
-  tone?: "default" | "error";
-}
 
 type TypeFilter = "all" | "folder" | "image" | "doc" | "video" | "archive";
 type RightPaneMode = "none" | "ai" | "preview";
@@ -208,6 +199,7 @@ export function DriveWorkspace() {
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<DriveItem | null>(null);
   const [moveTarget, setMoveTarget] = useState<DriveItem | null>(null);
+  const [bulkMoveIds, setBulkMoveIds] = useState<string[]>([]);
   const [allFolders, setAllFolders] = useState<DriveItem[]>([]);
   const [oauthSetupOpen, setOauthSetupOpen] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
@@ -216,6 +208,7 @@ export function DriveWorkspace() {
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Toasts & Task Progress Bars
@@ -223,13 +216,33 @@ export function DriveWorkspace() {
   const [tasks, setTasks] = useState<ProgressTask[]>([]);
   const [listLoadProgress, setListLoadProgress] = useState<number | null>(null);
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const pushToast = useCallback(
-    (text: string, tone: "default" | "error" = "default") => {
+    (
+      text: string,
+      tone: "default" | "error" = "default",
+      action?: { label: string; onAction: () => void }
+    ) => {
       const id = Date.now() + Math.random();
-      setToasts((prev) => [...prev.slice(-2), { id, text, tone }]);
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 3200);
+      setToasts((prev) => [
+        ...prev.slice(-2),
+        {
+          id,
+          text,
+          tone,
+          actionLabel: action?.label,
+          onAction: action?.onAction,
+        },
+      ]);
+      setTimeout(
+        () => {
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        action ? 5500 : 3200
+      );
     },
     []
   );
@@ -920,18 +933,6 @@ export function DriveWorkspace() {
     }
   }
 
-  // Clear multi-select when pressing Escape
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape" && selectedIds.size > 0) {
-        setSelectedIds(new Set());
-        lastSelectedIdRef.current = null;
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedIds.size]);
-
   const orderedVisibleIds = useMemo(
     () => [
       ...filteredItems.filter((i) => i.isFolder).map((i) => i.id),
@@ -939,6 +940,169 @@ export function DriveWorkspace() {
     ],
     [filteredItems]
   );
+
+  // Global keyboard shortcuts (Escape, Cmd/Ctrl+A, /, Delete/Backspace, F2)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+      );
+      if (e.key === "Escape") {
+        if (selectedIds.size > 0) {
+          setSelectedIds(new Set());
+          lastSelectedIdRef.current = null;
+        }
+        return;
+      }
+      if (inEditable) return;
+      if (
+        aiSettingsOpen ||
+        newFolderOpen ||
+        renameTarget ||
+        moveTarget ||
+        bulkMoveIds.length > 0 ||
+        oauthSetupOpen ||
+        adminModalOpen
+      ) {
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
+        if (orderedVisibleIds.length > 0 && activeView !== "photos") {
+          e.preventDefault();
+          setSelectedIds(new Set(orderedVisibleIds));
+        }
+        return;
+      }
+
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        selectedIds.size > 0 &&
+        activeView !== "trash"
+      ) {
+        e.preventDefault();
+        void handleBulkTrash(Array.from(selectedIds));
+        return;
+      }
+
+      if (e.key === "F2") {
+        const singleId =
+          selectedIds.size === 1
+            ? Array.from(selectedIds)[0]
+            : rightPane === "preview" && selectedItem
+              ? selectedItem.id
+              : null;
+        if (singleId) {
+          const item = items.find((i) => i.id === singleId);
+          if (item && !item.trashed) {
+            e.preventDefault();
+            setRenameTarget(item);
+          }
+        }
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  async function openBulkMoveModal(ids: string[]) {
+    if (ids.length === 0) return;
+    setMoveTarget(null);
+    setBulkMoveIds(ids);
+    try {
+      const res = await fetch("/api/drive/folders");
+      const data = await res.json();
+      setAllFolders(data.folders || []);
+    } catch {
+      setAllFolders([]);
+    }
+  }
+
+  async function handleUploadFolderFiles(fileList: FileList) {
+    const arr = Array.from(fileList);
+    if (arr.length === 0) return;
+
+    setUploading(true);
+    const taskId = startTask(
+      `Tải lên thư mục (${arr.length} tệp)`,
+      "Đang tạo cấu trúc thư mục...",
+      5
+    );
+    try {
+      // Cache created folder IDs by relative path (e.g. "Docs", "Docs/Sub")
+      const folderCache = new Map<string, string>();
+      folderCache.set("", folderId);
+
+      async function ensureFolderPath(dirPath: string): Promise<string> {
+        if (folderCache.has(dirPath)) return folderCache.get(dirPath)!;
+        const segments = dirPath.split("/").filter(Boolean);
+        let parent = folderId;
+        let built = "";
+        for (const seg of segments) {
+          built = built ? `${built}/${seg}` : seg;
+          const existing = folderCache.get(built);
+          if (existing) {
+            parent = existing;
+            continue;
+          }
+          const res = await fetch("/api/drive/files", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: seg, parentId: parent }),
+          });
+          if (!res.ok) throw new Error(`Không thể tạo thư mục "${seg}"`);
+          const data = (await res.json()) as { item?: DriveItem };
+          if (!data.item?.id) throw new Error(`Thiếu ID thư mục "${seg}"`);
+          folderCache.set(built, data.item.id);
+          parent = data.item.id;
+        }
+        return parent;
+      }
+
+      let uploadedCount = 0;
+      for (const file of arr) {
+        const relPath =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+          file.name;
+        const parts = relPath.split("/").filter(Boolean);
+        const dirPath = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+        const targetParentId = await ensureFolderPath(dirPath);
+
+        const fd = new FormData();
+        fd.append("parentId", targetParentId);
+        fd.append("files", file, parts[parts.length - 1] || file.name);
+        const res = await fetch("/api/drive/files", {
+          method: "POST",
+          body: fd,
+        });
+        if (res.ok) uploadedCount++;
+        updateTask(taskId, {
+          progress: Math.round(10 + (uploadedCount / arr.length) * 85),
+          detail: `Đã tải ${uploadedCount}/${arr.length} tệp`,
+        });
+      }
+
+      finishTask(taskId, `Đã tải lên ${uploadedCount}/${arr.length} tệp`);
+      pushToast(`Đã tải thư mục (${uploadedCount} tệp) lên Drive`);
+      fetchFiles();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Tải thư mục thất bại";
+      failTask(taskId, msg);
+      pushToast(msg, "error");
+    } finally {
+      setUploading(false);
+    }
+  }
 
   function toggleSelectItem(id: string, shiftKey = false) {
     if (shiftKey && lastSelectedIdRef.current) {
@@ -1005,11 +1169,21 @@ export function DriveWorkspace() {
         });
       }
       if (moved === 0) throw new Error("Không thể di chuyển tệp.");
+      const prevFolderId = folderId;
       finishTask(taskId, `Đã di chuyển ${moved} mục`);
       pushToast(
         targetLabel
           ? `Đã di chuyển ${moved} mục vào "${targetLabel}"`
-          : `Đã di chuyển ${moved} mục`
+          : `Đã di chuyển ${moved} mục`,
+        "default",
+        prevFolderId !== targetFolderId
+          ? {
+              label: "Hoàn tác",
+              onAction: () => {
+                void handleBulkMove(validIds, prevFolderId);
+              },
+            }
+          : undefined
       );
       setSelectedIds(new Set());
       fetchFiles();
@@ -1078,7 +1252,23 @@ export function DriveWorkspace() {
       );
       if (trashed === 0) throw new Error("Không thể chuyển vào thùng rác.");
       finishTask(taskId, `Đã chuyển ${trashed} mục vào thùng rác`);
-      pushToast(`Đã chuyển ${trashed} mục vào thùng rác`);
+      pushToast(`Đã chuyển ${trashed} mục vào thùng rác`, "default", {
+        label: "Hoàn tác",
+        onAction: () => {
+          void Promise.all(
+            validIds.map((id) =>
+              fetch(`/api/drive/files/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ trashed: false }),
+              })
+            )
+          ).then(() => {
+            pushToast(`Đã khôi phục ${validIds.length} mục`);
+            fetchFiles();
+          });
+        },
+      });
       if (selectedItem && validIds.includes(selectedItem.id)) {
         setSelectedItem(null);
         setRightPane("none");
@@ -1176,7 +1366,7 @@ export function DriveWorkspace() {
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      {/* Hidden File Input */}
+      {/* Hidden File & Folder Inputs */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1189,6 +1379,19 @@ export function DriveWorkspace() {
           }
         }}
       />
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: "", directory: "" } as React.InputHTMLAttributes<HTMLInputElement>)}
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files) {
+            void handleUploadFolderFiles(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
 
       {/* Desktop Sidebar */}
       <div className="hidden h-full md:block">
@@ -1196,6 +1399,7 @@ export function DriveWorkspace() {
           activeView={activeView}
           onSelectView={handleSelectView}
           onTriggerUpload={() => fileInputRef.current?.click()}
+          onTriggerFolderUpload={() => folderInputRef.current?.click()}
           onOpenNewFolder={() => setNewFolderOpen(true)}
           onOpenAiSettings={() => setAiSettingsOpen(true)}
           onOpenAdminModal={() => setAdminModalOpen(true)}
@@ -1677,63 +1881,18 @@ export function DriveWorkspace() {
               </div>
             ) : layoutMode === "grid" ? (
               <div className="space-y-6">
-                {/* Multi-select Bulk Action Bar */}
-                {selectedIds.size > 0 && (
-                  <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/95 px-3.5 py-2 text-[12.5px] text-blue-950 shadow-sm backdrop-blur-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2563EB] px-1.5 font-mono text-[11px] font-semibold text-white">
-                        {selectedIds.size}
-                      </span>
-                      <span className="font-medium">
-                        Đã chọn {selectedIds.size} mục · kéo bất kỳ mục nào để di chuyển hàng loạt
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedIds(new Set(orderedVisibleIds))}
-                        className="cursor-pointer rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-blue-800 hover:bg-blue-100/60"
-                      >
-                        Chọn tất cả
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAttachItemsToAi(Array.from(selectedIds))}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-indigo-700"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>Hỏi AI</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleBulkStar(Array.from(selectedIds))}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-amber-700 hover:bg-amber-50"
-                      >
-                        <Star className="h-3.5 w-3.5" />
-                        <span>Gắn sao</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleBulkTrash(Array.from(selectedIds))}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[12px] font-medium text-rose-700 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Xóa</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedIds(new Set());
-                          lastSelectedIdRef.current = null;
-                        }}
-                        aria-label="Bỏ chọn"
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-blue-700 hover:bg-blue-100"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
+                <SelectionActionBar
+                  selectedCount={selectedIds.size}
+                  onSelectAll={() => setSelectedIds(new Set(orderedVisibleIds))}
+                  onAskAi={() => handleAttachItemsToAi(Array.from(selectedIds))}
+                  onBulkMove={() => openBulkMoveModal(Array.from(selectedIds))}
+                  onBulkStar={() => handleBulkStar(Array.from(selectedIds))}
+                  onBulkTrash={() => handleBulkTrash(Array.from(selectedIds))}
+                  onClear={() => {
+                    setSelectedIds(new Set());
+                    lastSelectedIdRef.current = null;
+                  }}
+                />
 
                 {/* Folders Section — single click opens immediately */}
                 {folders.length > 0 && (
@@ -2017,62 +2176,18 @@ export function DriveWorkspace() {
             ) : (
               /* List Table View */
               <div className="space-y-3">
-                {selectedIds.size > 0 && (
-                  <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/95 px-3.5 py-2 text-[12.5px] text-blue-950 shadow-sm backdrop-blur-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#2563EB] px-1.5 font-mono text-[11px] font-semibold text-white">
-                        {selectedIds.size}
-                      </span>
-                      <span className="font-medium">
-                        Đã chọn {selectedIds.size} mục · kéo bất kỳ mục nào để di chuyển hàng loạt
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedIds(new Set(orderedVisibleIds))}
-                        className="cursor-pointer rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-blue-800 hover:bg-blue-100/60"
-                      >
-                        Chọn tất cả
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleAttachItemsToAi(Array.from(selectedIds))}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[12px] font-medium text-white hover:bg-indigo-700"
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        <span>Hỏi AI</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleBulkStar(Array.from(selectedIds))}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[12px] font-medium text-amber-700 hover:bg-amber-50"
-                      >
-                        <Star className="h-3.5 w-3.5" />
-                        <span>Gắn sao</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleBulkTrash(Array.from(selectedIds))}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-[12px] font-medium text-rose-700 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Xóa</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedIds(new Set());
-                          lastSelectedIdRef.current = null;
-                        }}
-                        aria-label="Bỏ chọn"
-                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-blue-700 hover:bg-blue-100"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
+                <SelectionActionBar
+                  selectedCount={selectedIds.size}
+                  onSelectAll={() => setSelectedIds(new Set(orderedVisibleIds))}
+                  onAskAi={() => handleAttachItemsToAi(Array.from(selectedIds))}
+                  onBulkMove={() => openBulkMoveModal(Array.from(selectedIds))}
+                  onBulkStar={() => handleBulkStar(Array.from(selectedIds))}
+                  onBulkTrash={() => handleBulkTrash(Array.from(selectedIds))}
+                  onClear={() => {
+                    setSelectedIds(new Set());
+                    lastSelectedIdRef.current = null;
+                  }}
+                />
               <div className="overflow-hidden rounded-xl border border-[#E7E6E2]">
                 <table className="w-full border-collapse text-left">
                   <thead>
@@ -2438,9 +2553,14 @@ export function DriveWorkspace() {
 
       <MoveModal
         item={moveTarget}
+        bulkIds={bulkMoveIds}
         folders={allFolders}
-        onClose={() => setMoveTarget(null)}
+        onClose={() => {
+          setMoveTarget(null);
+          setBulkMoveIds([]);
+        }}
         onMove={handleMove}
+        onBulkMove={handleBulkMove}
       />
 
       <OAuthSetupModal
@@ -2459,184 +2579,8 @@ export function DriveWorkspace() {
       {/* Per-Task Progress % Tray */}
       <TaskProgressTray tasks={tasks} onDismiss={dismissTask} />
 
-      {/* Toast Stack */}
-      <div className="pointer-events-none fixed bottom-20 left-3 right-3 z-40 flex flex-col gap-2 sm:bottom-5 sm:left-auto sm:right-5">
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`animate-toast-enter rounded-xl px-4 py-2.5 text-[13px] font-medium shadow-lg ${
-              t.tone === "error"
-                ? "bg-rose-600 text-white"
-                : "bg-[#18181B] text-white"
-            }`}
-          >
-            {t.text}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-interface ItemActionMenuProps {
-  item: DriveItem;
-  isAdmin?: boolean;
-  isOpen: boolean;
-  onToggle: () => void;
-  onOpen: () => void;
-  onDownload: () => void;
-  onRename: () => void;
-  onMove: () => void;
-  onToggleStar: () => void;
-  onTrash: () => void;
-  onRestore: () => void;
-  onDeletePermanent: () => void;
-}
-
-function ItemActionMenu({
-  item,
-  isAdmin = true,
-  isOpen,
-  onToggle,
-  onOpen,
-  onDownload,
-  onRename,
-  onMove,
-  onToggleStar,
-  onTrash,
-  onRestore,
-  onDeletePermanent,
-}: ItemActionMenuProps) {
-  return (
-    <div
-      className="relative"
-      onClick={(e) => e.stopPropagation()}
-      onDoubleClick={(e) => e.stopPropagation()}
-    >
-      <button
-        type="button"
-        onClick={onToggle}
-        aria-label="Thao tác"
-        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-[background-color,color] duration-150 hover:bg-zinc-100 hover:text-[#18181B]"
-      >
-        <MoreHorizontal className="h-4 w-4" />
-      </button>
-
-      {isOpen && (
-        <div className="animate-modal-enter absolute right-0 top-8 z-40 w-44 origin-top-right rounded-xl border border-[#E7E6E2] bg-white p-1.5 text-[13px] shadow-xl sm:w-48">
-          <button
-            type="button"
-            onClick={() => {
-              onToggle();
-              onOpen();
-            }}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-          >
-            <FolderOpen className="h-3.5 w-3.5 text-[#71717A]" />
-            {item.isFolder ? "Mở thư mục" : "Xem trước"}
-          </button>
-
-          {!item.trashed && (
-            <>
-              {!item.isFolder && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggle();
-                    onDownload();
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-                >
-                  <Download className="h-3.5 w-3.5 text-[#71717A]" />
-                  Tải xuống
-                </button>
-              )}
-              {isAdmin && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggle();
-                      onRename();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-                  >
-                    <Pencil className="h-3.5 w-3.5 text-[#71717A]" />
-                    Đổi tên
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggle();
-                      onMove();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-                  >
-                    <FolderInput className="h-3.5 w-3.5 text-[#71717A]" />
-                    Di chuyển
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggle();
-                      onToggleStar();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#18181B] hover:bg-[#FAF9F7]"
-                  >
-                    <Star
-                      className={`h-3.5 w-3.5 ${
-                        item.starred
-                          ? "fill-amber-400 text-amber-500"
-                          : "text-[#71717A]"
-                      }`}
-                    />
-                    {item.starred ? "Bỏ gắn sao" : "Gắn sao"}
-                  </button>
-                  <div className="my-1 h-px bg-[#F2F1ED]" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggle();
-                      onTrash();
-                    }}
-                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Chuyển vào thùng rác
-                  </button>
-                </>
-              )}
-            </>
-          )}
-
-          {item.trashed && isAdmin && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  onToggle();
-                  onRestore();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[#2563EB] hover:bg-blue-50"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Khôi phục
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onToggle();
-                  onDeletePermanent();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Xóa vĩnh viễn
-              </button>
-            </>
-          )}
-        </div>
-      )}
+      {/* Toast Stack with Undo support */}
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

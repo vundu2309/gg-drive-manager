@@ -175,44 +175,69 @@ function RenameModalInner({
 
 interface MoveModalProps {
   item: DriveItem | null;
+  bulkIds?: string[];
   folders: DriveItem[];
   onClose: () => void;
   onMove: (id: string, targetFolderId: string) => Promise<void>;
+  onBulkMove?: (ids: string[], targetFolderId: string, targetLabel?: string) => Promise<void>;
 }
 
-export function MoveModal({ item, folders, onClose, onMove }: MoveModalProps) {
-  if (!item) return null;
+export function MoveModal({
+  item,
+  bulkIds = [],
+  folders,
+  onClose,
+  onMove,
+  onBulkMove,
+}: MoveModalProps) {
+  const isBulk = bulkIds.length > 0 && !item;
+  if (!item && !isBulk) return null;
   return (
     <MoveModalInner
-      key={item.id}
+      key={item ? item.id : `bulk-${bulkIds.join(",")}`}
       item={item}
+      bulkIds={bulkIds}
       folders={folders}
       onClose={onClose}
       onMove={onMove}
+      onBulkMove={onBulkMove}
     />
   );
 }
 
 function MoveModalInner({
   item,
+  bulkIds,
   folders,
   onClose,
   onMove,
+  onBulkMove,
 }: {
-  item: DriveItem;
+  item: DriveItem | null;
+  bulkIds: string[];
   folders: DriveItem[];
   onClose: () => void;
   onMove: (id: string, targetFolderId: string) => Promise<void>;
+  onBulkMove?: (ids: string[], targetFolderId: string, targetLabel?: string) => Promise<void>;
 }) {
-  const [selectedId, setSelectedId] = useState(item.parents?.[0] || "root");
+  const [selectedId, setSelectedId] = useState(item?.parents?.[0] || "root");
   const [submitting, setSubmitting] = useState(false);
 
-  const availableFolders = folders.filter((f) => f.id !== item.id);
+  const excludedSet = new Set(item ? [item.id] : bulkIds);
+  const availableFolders = folders.filter((f) => !excludedSet.has(f.id));
 
   async function handleConfirm() {
     setSubmitting(true);
     try {
-      await onMove(item.id, selectedId);
+      if (item) {
+        await onMove(item.id, selectedId);
+      } else if (bulkIds.length > 0 && onBulkMove) {
+        const targetLabel =
+          selectedId === "root"
+            ? "Drive của tôi"
+            : availableFolders.find((f) => f.id === selectedId)?.name;
+        await onBulkMove(bulkIds, selectedId, targetLabel);
+      }
       onClose();
     } finally {
       setSubmitting(false);
@@ -228,10 +253,10 @@ function MoveModalInner({
         <div className="flex items-center justify-between">
           <div className="min-w-0">
             <h3 className="text-[15.5px] font-semibold text-[#18181B]">
-              Di chuyển mục
+              {item ? "Di chuyển mục" : `Di chuyển ${bulkIds.length} mục`}
             </h3>
             <p className="mt-0.5 truncate text-[12.5px] text-[#71717A]">
-              {item.name}
+              {item ? item.name : "Chọn thư mục đích cho các mục đã chọn"}
             </p>
           </div>
           <button
