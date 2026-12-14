@@ -272,6 +272,24 @@ async function stepAnalyzeMediaBatch(
   };
 }
 
+async function stepPruneOrphanEmbeddings(
+  userEmail: string,
+  validFileIds: string[]
+): Promise<number> {
+  "use step";
+  if (validFileIds.length === 0) return 0;
+  const pruned = await supabaseStore.pruneOrphanEmbeddings(
+    userEmail,
+    validFileIds
+  );
+  if (pruned > 0) {
+    console.log(
+      `[aiSyncWorkflow] Pruned ${pruned} orphan embeddings/chunks for ${userEmail}`
+    );
+  }
+  return pruned;
+}
+
 async function stepFinalizeSyncJob(
   userEmail: string,
   status: "completed" | "failed" | "cancelled",
@@ -408,6 +426,14 @@ export async function aiSyncWorkflow(userEmail: string) {
     }
 
     if (res.remaining <= 0) break;
+  }
+
+  // Prune orphan embeddings/chunks for files deleted outside DriveFlow
+  if (inlineFiles && inlineFiles.length > 0) {
+    await stepPruneOrphanEmbeddings(
+      userEmail,
+      inlineFiles.map((f) => f.id)
+    );
   }
 
   await stepFinalizeSyncJob(

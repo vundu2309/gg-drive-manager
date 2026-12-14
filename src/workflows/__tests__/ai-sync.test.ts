@@ -19,11 +19,14 @@ vi.mock("@/lib/drive-service", () => ({
 
 const getAiSyncJobMock = vi.fn().mockResolvedValue({ status: "running" });
 const upsertAiSyncJobMock = vi.fn().mockResolvedValue(undefined);
+const pruneOrphanEmbeddingsMock = vi.fn().mockResolvedValue(2);
 
 vi.mock("@/lib/supabase-store", () => ({
   supabaseStore: {
     getAiSyncJob: (...args: unknown[]) => getAiSyncJobMock(...args),
     upsertAiSyncJob: (...args: unknown[]) => upsertAiSyncJobMock(...args),
+    pruneOrphanEmbeddings: (...args: unknown[]) =>
+      pruneOrphanEmbeddingsMock(...args),
   },
 }));
 
@@ -126,5 +129,10 @@ describe("aiSyncWorkflow Drive API deduplication", () => {
     expect(analyzeAndIndexMediaBatchMock).toHaveBeenCalledTimes(3);
     // Previously this would have been 3 + 3 = 6 calls; now it is strictly 1
     expect(getSearchableFilesMock).toHaveBeenCalledTimes(1);
+    expect(pruneOrphanEmbeddingsMock).toHaveBeenCalledTimes(1);
+    expect(pruneOrphanEmbeddingsMock).toHaveBeenCalledWith(
+      "owner@example.com",
+      files.map((f) => f.id)
+    );
   });
 });

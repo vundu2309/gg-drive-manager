@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireUser } from "@/lib/auth";
+import { getUserHistoryKey, requireUser } from "@/lib/auth";
 import { driveService } from "@/lib/drive-service";
+import { supabaseStore } from "@/lib/supabase-store";
 
 export async function PATCH(
   request: NextRequest,
@@ -26,6 +27,20 @@ export async function PATCH(
         { error: "Không tìm thấy tệp hoặc thư mục." },
         { status: 404 }
       );
+    }
+
+    // Keep pgvector embeddings & chunks in sync when a file is renamed or trashed/restored
+    if (
+      supabaseStore.isConfigured() &&
+      (typeof body.name === "string" || typeof body.trashed === "boolean")
+    ) {
+      const userKey = getUserHistoryKey(auth.user);
+      await supabaseStore
+        .syncFileMetadataInIndex(userKey, id, {
+          name: updated.name,
+          trashed: updated.trashed,
+        })
+        .catch(() => {});
     }
 
     return NextResponse.json({ item: updated });
@@ -56,6 +71,13 @@ export async function DELETE(
         { status: 404 }
       );
     }
+
+    // Remove permanently deleted file from pgvector embeddings & chunks
+    if (supabaseStore.isConfigured()) {
+      const userKey = getUserHistoryKey(auth.user);
+      await supabaseStore.deleteFileFromIndex(userKey, id).catch(() => {});
+    }
+
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("DELETE /api/drive/files/[id] error:", err);

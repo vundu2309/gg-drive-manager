@@ -716,6 +716,137 @@ export const supabaseStore = {
       .eq("embed_model", embedModel);
   },
 
+  async getFileExcerpt(email: string, fileId: string): Promise<string | null> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !fileId) return null;
+
+    const { data, error } = await db
+      .from("drive_file_embeddings")
+      .select("content_excerpt")
+      .eq("user_email", normalizeEmail(email))
+      .eq("file_id", fileId)
+      .not("content_excerpt", "is", null)
+      .order("updated_at", { ascending: false })
+      .limit(5);
+
+    if (error || !data || data.length === 0) return null;
+    for (const row of data) {
+      const text = typeof row.content_excerpt === "string" ? row.content_excerpt.trim() : "";
+      if (text && !text.startsWith("[Voyage Multimodal")) {
+        return text;
+      }
+    }
+    return null;
+  },
+
+  async syncFileMetadataInIndex(
+    email: string,
+    fileId: string,
+    patch: { name?: string; trashed?: boolean }
+  ): Promise<void> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !fileId) return;
+
+    const embPatch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    const chunkPatch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (typeof patch.name === "string" && patch.name.trim()) {
+      embPatch.name = patch.name.trim();
+      chunkPatch.name = patch.name.trim();
+    }
+    if (typeof patch.trashed === "boolean") {
+      embPatch.trashed = patch.trashed;
+      chunkPatch.trashed = patch.trashed;
+    }
+    if (Object.keys(embPatch).length <= 1) return;
+
+    const normalized = normalizeEmail(email);
+    await Promise.all([
+      db
+        .from("drive_file_embeddings")
+        .update(embPatch)
+        .eq("user_email", normalized)
+        .eq("file_id", fileId),
+      db
+        .from("drive_file_chunks")
+        .update(chunkPatch)
+        .eq("user_email", normalized)
+        .eq("file_id", fileId),
+    ]);
+  },
+
+  async deleteFileFromIndex(email: string, fileId: string): Promise<void> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || !fileId) return;
+
+    const normalized = normalizeEmail(email);
+    await Promise.all([
+      db
+        .from("drive_file_embeddings")
+        .delete()
+        .eq("user_email", normalized)
+        .eq("file_id", fileId),
+      db
+        .from("drive_file_chunks")
+        .delete()
+        .eq("user_email", normalized)
+        .eq("file_id", fileId),
+    ]);
+  },
+
+  async pruneOrphanEmbeddings(
+    email: string,
+    validFileIds: string[]
+  ): Promise<number> {
+    const db = getSupabaseAdmin();
+    if (!db || !email || validFileIds.length === 0) return 0;
+
+    const normalized = normalizeEmail(email);
+    const validSet = new Set(validFileIds);
+
+    // Collect distinct indexed file_ids for this user
+    const orphanIds = new Set<string>();
+    let offset = 0;
+    const PAGE = 1000;
+    while (offset < 25_000) {
+      const { data, error } = await db
+        .from("drive_file_embeddings")
+        .select("file_id")
+        .eq("user_email", normalized)
+        .range(offset, offset + PAGE - 1);
+      if (error || !data || data.length === 0) break;
+      for (const row of data) {
+        const fid = String(row.file_id || "");
+        if (fid && !validSet.has(fid)) orphanIds.add(fid);
+      }
+      if (data.length < PAGE) break;
+      offset += PAGE;
+    }
+
+    const toDelete = Array.from(orphanIds);
+    if (toDelete.length === 0) return 0;
+
+    for (let i = 0; i < toDelete.length; i += 200) {
+      const batch = toDelete.slice(i, i + 200);
+      await Promise.all([
+        db
+          .from("drive_file_embeddings")
+          .delete()
+          .eq("user_email", normalized)
+          .in("file_id", batch),
+        db
+          .from("drive_file_chunks")
+          .delete()
+          .eq("user_email", normalized)
+          .in("file_id", batch),
+      ]);
+    }
+    return toDelete.length;
+  },
+
   async saveGoogleTokens(
     email: string,
     tokens: StoredGoogleTokens
