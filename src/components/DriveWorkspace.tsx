@@ -2285,7 +2285,11 @@ export function DriveWorkspace() {
               externalAttachedFiles={aiAttachedFiles}
               onDropDriveItemIds={handleAttachItemsToAi}
             />
-            {rightPane === "preview" && (
+            {rightPane === "preview" && (() => {
+              const previewIdx = selectedItem
+                ? files.findIndex((f) => f.id === selectedItem.id)
+                : -1;
+              return (
               <FilePreviewDrawer
                 key={`${selectedItem?.id || "none"}:${safeMode ? "safe" : "open"}`}
                 item={selectedItem}
@@ -2294,6 +2298,17 @@ export function DriveWorkspace() {
                 isAdmin={true}
                 canReturnToAi={openedFromAi || aiMessageCount > 0}
                 onReturnToAi={() => setRightPane("ai")}
+                hasPrev={previewIdx > 0}
+                hasNext={previewIdx >= 0 && previewIdx < files.length - 1}
+                onPrevFile={() => {
+                  if (previewIdx > 0) setSelectedItem(files[previewIdx - 1]);
+                }}
+                onNextFile={() => {
+                  if (previewIdx >= 0 && previewIdx < files.length - 1) {
+                    setSelectedItem(files[previewIdx + 1]);
+                  }
+                }}
+                onNotify={pushToast}
                 onClose={() => {
                   setRightPane("none");
                   setSelectedItem(null);
@@ -2306,7 +2321,8 @@ export function DriveWorkspace() {
                 onRestore={handleRestore}
                 onDeletePermanent={handleDeletePermanent}
               />
-            )}
+              );
+            })()}
           </div>
         </div>
 

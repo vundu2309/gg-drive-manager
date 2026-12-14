@@ -1,17 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FolderInput,
+  Loader2,
   Maximize2,
   Pencil,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
   X,
@@ -39,6 +45,11 @@ interface FilePreviewDrawerProps {
   onTrash: (item: DriveItem) => void;
   onRestore: (item: DriveItem) => void;
   onDeletePermanent: (item: DriveItem) => void;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrevFile?: () => void;
+  onNextFile?: () => void;
+  onNotify?: (msg: string, tone?: "default" | "error") => void;
 }
 
 export function FilePreviewDrawer({
@@ -56,9 +67,124 @@ export function FilePreviewDrawer({
   onTrash,
   onRestore,
   onDeletePermanent,
+  hasPrev = false,
+  hasNext = false,
+  onPrevFile,
+  onNextFile,
+  onNotify,
 }: FilePreviewDrawerProps) {
   const [fullscreenPreview, setFullscreenPreview] = useState(false);
   const [revealedItemId, setRevealedItemId] = useState<string | null>(null);
+  const [aiDesc, setAiDesc] = useState<string | null>(null);
+  const [loadingAiDesc, setLoadingAiDesc] = useState(false);
+  const [editingAiDesc, setEditingAiDesc] = useState(false);
+  const [draftAiDesc, setDraftAiDesc] = useState("");
+  const [savingAiDesc, setSavingAiDesc] = useState(false);
+  const [rescanningAi, setRescanningAi] = useState(false);
+
+  const itemId = item?.id || "";
+  const isFolderItem = Boolean(item?.isFolder);
+
+  // Load saved AI description for live Google files
+  useEffect(() => {
+    if (!itemId || isFolderItem || mode !== "google") return;
+    let active = true;
+    const ctrl = new AbortController();
+    Promise.resolve().then(() => {
+      if (active) setLoadingAiDesc(true);
+    });
+    fetch(`/api/drive/files/${encodeURIComponent(itemId)}/ai-description`, {
+      signal: ctrl.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { description?: string | null } | null) => {
+        if (!active) return;
+        setAiDesc(data?.description ?? null);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingAiDesc(false);
+      });
+    return () => {
+      active = false;
+      ctrl.abort();
+    };
+  }, [itemId, isFolderItem, mode]);
+
+  // ArrowLeft / ArrowRight quick file navigation
+  useEffect(() => {
+    if (!itemId) return;
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft" && hasPrev && onPrevFile) {
+        e.preventDefault();
+        onPrevFile();
+      } else if (e.key === "ArrowRight" && hasNext && onNextFile) {
+        e.preventDefault();
+        onNextFile();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [itemId, hasPrev, hasNext, onPrevFile, onNextFile]);
+
+  async function handleSaveAiDesc() {
+    if (!item || !draftAiDesc.trim()) return;
+    setSavingAiDesc(true);
+    try {
+      const res = await fetch(
+        `/api/drive/files/${encodeURIComponent(item.id)}/ai-description`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ description: draftAiDesc.trim() }),
+        }
+      );
+      const data = (await res.json()) as { description?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || "Không thể lưu mô tả AI.");
+      setAiDesc(data.description || draftAiDesc.trim());
+      setEditingAiDesc(false);
+      onNotify?.("Đã cập nhật mô tả AI & đồng bộ lại vector");
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : "Lưu mô tả thất bại",
+        "error"
+      );
+    } finally {
+      setSavingAiDesc(false);
+    }
+  }
+
+  async function handleRescanAi() {
+    if (!item || rescanningAi) return;
+    setRescanningAi(true);
+    try {
+      const res = await fetch(
+        `/api/drive/files/${encodeURIComponent(item.id)}/ai-description`,
+        { method: "POST" }
+      );
+      const data = (await res.json()) as { description?: string; error?: string };
+      if (!res.ok) throw new Error(data.error || "Quét lại thất bại.");
+      setAiDesc(data.description || null);
+      setEditingAiDesc(false);
+      onNotify?.("Đã quét lại tệp bằng AI và cập nhật chỉ mục");
+    } catch (err) {
+      onNotify?.(
+        err instanceof Error ? err.message : "Quét lại thất bại",
+        "error"
+      );
+    } finally {
+      setRescanningAi(false);
+    }
+  }
 
   if (!item) return null;
 
@@ -116,14 +242,40 @@ export function FilePreviewDrawer({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Đóng xem trước"
-            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-[background-color,color] duration-150 hover:bg-zinc-100 hover:text-[#18181B]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            {(onPrevFile || onNextFile) && (
+              <>
+                <button
+                  type="button"
+                  onClick={onPrevFile}
+                  disabled={!hasPrev}
+                  aria-label="Tệp trước"
+                  title="Tệp trước (←)"
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onNextFile}
+                  disabled={!hasNext}
+                  aria-label="Tệp tiếp theo"
+                  title="Tệp tiếp theo (→)"
+                  className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-colors hover:bg-zinc-100 hover:text-[#18181B] disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng xem trước"
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[#71717A] transition-[background-color,color] duration-150 hover:bg-zinc-100 hover:text-[#18181B]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Preview Body */}
@@ -325,6 +477,92 @@ export function FilePreviewDrawer({
               </>
             )}
           </div>
+
+          {/* AI Indexed Description (View / Edit / Rescan) */}
+          {mode === "google" && !item.isFolder && !item.trashed && (
+            <div className="mt-5 rounded-xl border border-[#E7E6E2] bg-[#FAF9F7] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#18181B]">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>Mô tả AI đã lập chỉ mục</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {!editingAiDesc && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftAiDesc(aiDesc || "");
+                        setEditingAiDesc(true);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[#E7E6E2] bg-white px-2 py-1 text-[11px] font-medium text-[#52525B] hover:bg-zinc-50 hover:text-[#18181B]"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>Sửa</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRescanAi}
+                    disabled={rescanningAi}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                  >
+                    {rescanningAi ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" />
+                    )}
+                    <span>{rescanningAi ? "Đang quét..." : "Quét lại"}</span>
+                  </button>
+                </div>
+              </div>
+
+              {editingAiDesc ? (
+                <div className="mt-2.5 space-y-2">
+                  <textarea
+                    value={draftAiDesc}
+                    onChange={(e) => setDraftAiDesc(e.target.value)}
+                    rows={5}
+                    placeholder="Nhập mô tả nội dung tệp để AI tìm kiếm chính xác hơn..."
+                    className="w-full rounded-lg border border-zinc-300 bg-white p-2 text-[12.5px] leading-relaxed text-[#18181B] outline-none focus:border-indigo-500"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingAiDesc(false)}
+                      className="cursor-pointer rounded-lg border border-[#E7E6E2] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#52525B] hover:bg-zinc-50"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveAiDesc}
+                      disabled={savingAiDesc || !draftAiDesc.trim()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {savingAiDesc ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Check className="h-3 w-3" />
+                      )}
+                      <span>Lưu & tạo lại vector</span>
+                    </button>
+                  </div>
+                </div>
+              ) : loadingAiDesc ? (
+                <p className="mt-2 text-[12px] text-[#71717A]">
+                  Đang tải mô tả AI...
+                </p>
+              ) : aiDesc ? (
+                <p className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-relaxed text-[#3F3F46]">
+                  {aiDesc}
+                </p>
+              ) : (
+                <p className="mt-2 text-[12px] text-[#71717A]">
+                  Tệp này chưa có mô tả AI. Bấm <strong>Quét lại</strong> hoặc <strong>Sửa</strong> để thêm mô tả.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Metadata */}
           <div className="mt-6 space-y-3 border-t border-[#E7E6E2] pt-4">
